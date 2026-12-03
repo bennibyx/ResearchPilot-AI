@@ -15,19 +15,23 @@ This roadmap tracks implementation progress. A task is complete only after its i
 - [x] Document system architecture.
 - [x] Record technical decisions.
 - [ ] Review all project documentation.
-- [ ] Create initial local Git commit.
+- [x] Create initial local Git commit.
 - [ ] Create public GitHub repository after explicit approval.
 
 ## Phase 2 — PDF ingestion and document processing
 
-- [x] Implement initial PDF text extraction.
+- [x] Implement PDF text extraction.
 - [x] Preserve page numbers.
 - [x] Extract basic PDF metadata.
-- [x] Classify basic extraction status.
-- [x] Add six initial PDF ingestion tests.
-- [ ] Add document quality validation.
-- [ ] Test password-protected PDFs.
-- [ ] Test metadata edge cases.
+- [x] Classify extraction status.
+- [x] Implement Pydantic document and page validation.
+- [x] Implement basic document quality reports.
+- [x] Detect page-level embedded images.
+- [x] Add a heuristic for potentially scanned pages.
+- [x] Test password-protected PDF rejection.
+- [x] Implement configurable file-size and page-count limits.
+- [x] Add automated PDF reader and model tests (35 passing).
+- [ ] Test additional metadata edge cases.
 - [ ] Detect document sections.
 - [ ] Implement section-aware document representation.
 - [ ] Evaluate OCR for scanned documents.
@@ -111,16 +115,20 @@ This roadmap tracks implementation progress. A task is complete only after its i
 
 ## Current development checkpoint
 
-Current phase: Phase 1 documentation and Phase 2 ingestion.
+Current phase: Phase 2 — PDF ingestion and document processing.
 
 Verified implementation:
-- Python 3.12 environment.
-- Initial PDF extraction.
-- Page-number preservation.
-- Basic metadata extraction.
-- Basic extraction status classification.
-- Six passing ingestion tests.
+- Python 3.12 environment and local Git foundation.
+- PDF text extraction and page-number preservation.
+- Basic PDF metadata extraction.
+- Extraction status classification.
+- Pydantic document and page validation.
+- Basic document quality reports.
+- Image detection and suspected scanned-page heuristic.
+- Password-protected PDF rejection.
+- Configurable file-size and page-count limits.
+- 35 passing automated tests.
 
-Current task: Complete and review project documentation.
+Current task: Review and update project documentation before the PDF ingestion milestone commit.
 
-Next recommended task: Finish evaluation and security documentation, verify the project files, then improve PDF ingestion quality.
+Next recommended task: Complete the remaining ingestion review, then design document chunking and retrieval interfaces.

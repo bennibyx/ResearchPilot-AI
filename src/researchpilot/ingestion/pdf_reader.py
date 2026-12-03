@@ -9,7 +9,15 @@ from researchpilot.ingestion.models import (
 )
 
 
-def extract_pdf(pdf_path: str | Path) -> IngestedDocument:
+DEFAULT_MAX_PDF_SIZE_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_PDF_PAGES = 500
+
+
+def extract_pdf(
+    pdf_path: str | Path,
+    max_file_size_bytes: int = DEFAULT_MAX_PDF_SIZE_BYTES,
+    max_pages: int = DEFAULT_MAX_PDF_PAGES,
+) -> IngestedDocument:
     path = Path(pdf_path)
 
     if not path.exists():
@@ -17,6 +25,24 @@ def extract_pdf(pdf_path: str | Path) -> IngestedDocument:
 
     if not path.is_file():
         raise ValueError(f"Not a file: {path}")
+
+    if type(max_file_size_bytes) is not int:
+        raise TypeError("Maximum file size must be an integer")
+
+    if type(max_pages) is not int:
+        raise TypeError("Maximum page count must be an integer")
+
+    if max_pages <= 0:
+        raise ValueError("Maximum page count must be greater than zero")
+
+    if max_file_size_bytes <= 0:
+        raise ValueError("Maximum file size must be greater than zero")
+
+    if path.stat().st_size > max_file_size_bytes:
+        raise ValueError(
+            f"PDF exceeds maximum allowed size of "
+            f"{max_file_size_bytes} bytes"
+        )
 
     if path.suffix.lower() != ".pdf":
         raise ValueError("Input file must have a .pdf extension")
@@ -32,6 +58,11 @@ def extract_pdf(pdf_path: str | Path) -> IngestedDocument:
         if document.needs_pass:
             raise ValueError("Password-protected PDFs are not supported")
 
+        if document.page_count > max_pages:
+            raise ValueError(
+                f"PDF exceeds maximum allowed page count of {max_pages}"
+            )
+
         pages = []
 
         for page_number, page in enumerate(document, start=1):
@@ -43,6 +74,7 @@ def extract_pdf(pdf_path: str | Path) -> IngestedDocument:
                     text=text,
                     character_count=len(text),
                     has_text=bool(text),
+                    image_count=len(page.get_images(full=True)),
                 )
             )
 

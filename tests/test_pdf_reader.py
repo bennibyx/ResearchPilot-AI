@@ -79,3 +79,152 @@ def test_extract_pdf_rejects_invalid_pdf(tmp_path):
     with pytest.raises(ValueError, match="Unable to open PDF"):
         extract_pdf(invalid_pdf)
 
+
+
+def test_extract_pdf_detects_embedded_image(tmp_path):
+    pdf_path = tmp_path / "scanned.pdf"
+    image_path = tmp_path / "page.png"
+
+    pixmap = pymupdf.Pixmap(
+        pymupdf.csRGB,
+        pymupdf.IRect(0, 0, 20, 20),
+        0,
+    )
+    pixmap.clear_with(255)
+    pixmap.save(image_path)
+
+    document = pymupdf.open()
+    page = document.new_page()
+
+    page.insert_image(
+        pymupdf.Rect(50, 50, 250, 250),
+        filename=str(image_path),
+    )
+
+    document.save(pdf_path)
+    document.close()
+
+    result = extract_pdf(pdf_path)
+
+    assert result.pages[0].image_count >= 1
+    assert result.pages[0].scan_suspected is True
+    assert result.suspected_scanned_pages == [1]
+
+
+def test_extract_pdf_rejects_password_protected_pdf(tmp_path):
+    pdf_path = tmp_path / "protected.pdf"
+
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Confidential research paper")
+
+    document.save(
+        pdf_path,
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="owner-secret",
+        user_pw="user-secret",
+    )
+    document.close()
+
+    with pytest.raises(ValueError, match="Password-protected"):
+        extract_pdf(pdf_path)
+
+
+def test_extract_pdf_rejects_file_exceeding_size_limit(tmp_path):
+    pdf_path = tmp_path / "large.pdf"
+    pdf_path.write_bytes(b"x" * 100)
+
+    with pytest.raises(ValueError, match="maximum allowed size"):
+        extract_pdf(pdf_path, max_file_size_bytes=50)
+
+
+def test_extract_pdf_accepts_file_within_size_limit(tmp_path):
+    pdf_path = tmp_path / "small.pdf"
+    create_pdf(pdf_path, ["Small research paper"])
+
+    result = extract_pdf(
+        pdf_path,
+        max_file_size_bytes=pdf_path.stat().st_size,
+    )
+
+    assert result.extraction_status == "extracted"
+
+
+def test_extract_pdf_rejects_non_positive_size_limit(tmp_path):
+    pdf_path = tmp_path / "paper.pdf"
+    create_pdf(pdf_path, ["Research paper"])
+
+    with pytest.raises(ValueError, match="greater than zero"):
+        extract_pdf(pdf_path, max_file_size_bytes=0)
+
+
+@pytest.mark.parametrize("invalid_limit", [50.5, "100", True])
+def test_extract_pdf_rejects_invalid_size_limit_type(
+    tmp_path, invalid_limit
+):
+    pdf_path = tmp_path / "paper.pdf"
+    create_pdf(pdf_path, ["Research paper"])
+
+    with pytest.raises(TypeError, match="must be an integer"):
+        extract_pdf(pdf_path, max_file_size_bytes=invalid_limit)
+
+
+def test_extract_pdf_rejects_excessive_page_count(tmp_path):
+    pdf_path = tmp_path / "many_pages.pdf"
+    create_pdf(pdf_path, ["Page one", "Page two", "Page three"])
+
+    with pytest.raises(ValueError, match="maximum allowed page count"):
+        extract_pdf(pdf_path, max_pages=2)
+
+
+def test_extract_pdf_accepts_page_count_within_limit(tmp_path):
+    pdf_path = tmp_path / "two_pages.pdf"
+    create_pdf(pdf_path, ["Page one", "Page two"])
+
+    result = extract_pdf(pdf_path, max_pages=2)
+
+    assert result.page_count == 2
+
+
+def test_extract_pdf_rejects_non_positive_page_limit(tmp_path):
+    pdf_path = tmp_path / "paper.pdf"
+    create_pdf(pdf_path, ["Research paper"])
+
+    with pytest.raises(ValueError, match="greater than zero"):
+        extract_pdf(pdf_path, max_pages=0)
+
+
+@pytest.mark.parametrize("invalid_limit", [2.5, "10", True])
+def test_extract_pdf_rejects_invalid_page_limit_type(
+    tmp_path, invalid_limit
+):
+    pdf_path = tmp_path / "paper.pdf"
+    create_pdf(pdf_path, ["Research paper"])
+
+    with pytest.raises(TypeError, match="must be an integer"):
+        extract_pdf(pdf_path, max_pages=invalid_limit)
+
+
+def test_extract_pdf_preserves_metadata(tmp_path):
+    pdf_path = tmp_path / "metadata.pdf"
+
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Research paper content")
+
+    document.set_metadata({
+        "title": "ResearchPilot Test Paper",
+        "author": "ResearchPilot Author",
+        "subject": "Scientific Research",
+        "creator": "ResearchPilot Test Suite",
+    })
+
+    document.save(pdf_path)
+    document.close()
+
+    result = extract_pdf(pdf_path)
+
+    assert result.metadata.title == "ResearchPilot Test Paper"
+    assert result.metadata.author == "ResearchPilot Author"
+    assert result.metadata.subject == "Scientific Research"
+    assert result.metadata.creator == "ResearchPilot Test Suite"

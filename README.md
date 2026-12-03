@@ -54,25 +54,30 @@ See [Architecture](docs/ARCHITECTURE.md).
 
 ## Current development status
 
-**Early development — Phase 1 and initial Phase 2.**
+**Phase 1 complete — Phase 2 PDF ingestion in progress.**
 
 Implemented:
-- Python project environment
-- Modular source directories
-- Initial PDF text extraction
-- Page-number preservation
+- Python 3.12 project environment and dependency management
+- Modular project structure and local Git repository
+- PDF text extraction with page-number preservation
 - Basic PDF metadata extraction
 - Extraction status classification
-- Six passing PDF ingestion tests
+- Pydantic document and page validation
+- Document quality reports and page-level image detection
+- Heuristic identification of potentially scanned pages
+- Password-protected PDF rejection
+- Configurable file-size and page-count limits
+- 35 passing automated tests
 
 Not yet implemented:
-- Advanced document quality validation
-- Section detection
-- OCR
-- Embeddings and vector retrieval
-- RAG
+- OCR for scanned documents
+- Reliable section detection and section-aware processing
+- Document chunking and embeddings
+- Vector storage and semantic retrieval
+- Hybrid retrieval and reranking
+- Evidence-grounded RAG
 - AI agent orchestration
-- Research intelligence features
+- Multi-paper research intelligence
 - Frontend and backend integration
 
 ## Local development

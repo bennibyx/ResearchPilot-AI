@@ -42,10 +42,22 @@ Responsibilities:
 
 Current implementation:
 
-- Initial PDF text extraction.
+- PDF text extraction with page-aware output.
 - Basic metadata extraction.
-- Page-aware output.
-- Basic extraction status classification.
+- Extraction status classification.
+- Pydantic validation of page and document consistency.
+- Basic document quality reports.
+- Page-level embedded image detection.
+- Heuristic identification of potentially scanned pages.
+- Password-protected PDF rejection.
+- Configurable file-size and page-count limits.
+- Automated tests covering these behaviors.
+
+Limitations:
+
+- The scanned-page heuristic is not definitive scan detection.
+- Text coverage measures the proportion of pages containing extractable text, not the percentage of page content recovered.
+- OCR and reliable section detection are not implemented.
 
 ### 3.2 Processing module
 
@@ -189,4 +201,6 @@ Local development will be supported before cloud deployment.
 
 This document describes the intended architecture, not a claim that every component already exists.
 
-Currently implemented components are limited to the initial Python project structure and PDF ingestion functionality. Retrieval, embeddings, agent orchestration, API, frontend and deployment remain future milestones.
+Currently implemented components include the Python project foundation and initial PDF ingestion functionality. Retrieval, embeddings, agent orchestration, API, frontend and deployment remain future milestones.
+
+The ingestion implementation has automated test coverage. A passing test suite does not imply that OCR, section detection or complete protection against malicious PDFs has been implemented.
