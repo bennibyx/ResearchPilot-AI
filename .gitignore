@@ -29,3 +29,9 @@ htmlcov/
 
 # macOS
 .DS_Store
+
+# Local sample research papers
+data/sample_papers/
+
+# Local ChromaDB vector database
+data/chroma/
