@@ -35,3 +35,6 @@ data/sample_papers/
 
 # Local ChromaDB vector database
 data/chroma/
+
+# Generated evaluation vector database
+data/evaluation/chroma/

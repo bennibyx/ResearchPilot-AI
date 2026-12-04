@@ -89,7 +89,7 @@ def test_search_returns_source_metadata(tmp_path):
     store = ChromaVectorStore(tmp_path / "chroma")
     result = make_result()
 
-    store.add_document(result)
+    document_id = store.add_document(result)
 
     retrieved = store.search(
         query_embedding=result.chunks[0].embedding,
@@ -100,6 +100,10 @@ def test_search_returns_source_metadata(tmp_path):
 
     first = retrieved[0]
 
+    assert first.document_id == document_id
+    assert first.chunk_id == (
+        f"{document_id}:page-{first.page_number}:chunk-{first.chunk_index}"
+    )
     assert first.document_name == "sample.pdf"
     assert first.page_number == 1
     assert first.text

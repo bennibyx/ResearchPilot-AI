@@ -21,6 +21,7 @@ class RetrievedChunk(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     document_id: str
+    chunk_id: str
     document_name: str
     page_number: int = Field(ge=1)
     chunk_index: int = Field(ge=0)
@@ -217,6 +218,7 @@ class ChromaVectorStore:
             results.append(
                 RetrievedChunk(
                     document_id=str(metadata["document_id"]),
+                    chunk_id=str(vector_id),
                     document_name=str(metadata["file_name"]),
                     page_number=int(metadata["page_number"]),
                     chunk_index=int(metadata["chunk_index"]),
