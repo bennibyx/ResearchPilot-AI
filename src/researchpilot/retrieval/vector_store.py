@@ -29,10 +29,12 @@ class RetrievedChunk(BaseModel):
     start_char: int = Field(ge=0)
     end_char: int = Field(gt=0)
     embedding_model: str
-    distance: float
+    distance: float | None = None
 
     title: str | None = None
     author: str | None = None
+
+    section_title: str | None = None
 
 
 class ChromaVectorStore:
@@ -148,6 +150,9 @@ class ChromaVectorStore:
                 "embedding_model": result.embedding_model,
             }
 
+            if chunk.section_title:
+                metadata["section_title"] = chunk.section_title
+
             title = result.document.metadata.title
             author = result.document.metadata.author
 
@@ -229,6 +234,44 @@ class ChromaVectorStore:
                     distance=float(distance),
                     title=metadata.get("title"),
                     author=metadata.get("author"),
+                    section_title=metadata.get("section_title"),
+                )
+            )
+
+        return results
+
+    def get_all_chunks(self) -> list[RetrievedChunk]:
+        """Return all stored chunks with their original source metadata."""
+        response = self.collection.get(
+            include=["documents", "metadatas"],
+        )
+
+        results: list[RetrievedChunk] = []
+
+        for vector_id, text, metadata in zip(
+            response["ids"],
+            response["documents"] or [],
+            response["metadatas"] or [],
+            strict=True,
+        ):
+            if text is None or metadata is None:
+                continue
+
+            results.append(
+                RetrievedChunk(
+                    document_id=str(metadata["document_id"]),
+                    chunk_id=str(vector_id),
+                    document_name=str(metadata["file_name"]),
+                    page_number=int(metadata["page_number"]),
+                    chunk_index=int(metadata["chunk_index"]),
+                    text=text,
+                    start_char=int(metadata["start_char"]),
+                    end_char=int(metadata["end_char"]),
+                    embedding_model=str(metadata["embedding_model"]),
+                    distance=None,
+                    title=metadata.get("title"),
+                    author=metadata.get("author"),
+                    section_title=metadata.get("section_title"),
                 )
             )
 

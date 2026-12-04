@@ -1,101 +1,155 @@
-# ResearchPilot AI — Evaluation Plan
+# ResearchPilot AI — Evaluation
 
 ## 1. Objective
 
-Evaluate whether ResearchPilot retrieves relevant scientific evidence and generates accurate, complete and properly supported research answers.
+Evaluate whether ResearchPilot retrieves relevant scientific evidence and eventually generates accurate, complete and properly supported research answers.
 
-Evaluation results must come from repeatable experiments. Scores must never be invented or estimated.
+All reported metrics must come from repeatable experiments. Never invent or estimate evaluation scores.
 
-## 2. Evaluation dataset
+## 2. Current retrieval evaluation dataset
 
-Create a versioned dataset containing:
+The first implemented retrieval benchmark uses:
 
-- Research questions.
-- Relevant paper identifiers.
-- Relevant passage or chunk identifiers.
-- Expected supporting page numbers.
-- Expected answer elements.
-- Reference answers where appropriate.
+| Property | Value |
+|---|---|
+| Dataset | `attention_is_all_you_need_retrieval_v2` |
+| Source paper | Attention Is All You Need |
+| Dataset file | `data/evaluation/attention_is_all_you_need_v2.json` |
+| Number of queries | 10 |
+| Relevant chunk identifiers | 28 |
+| Indexed chunks | 55 |
+| Embedding model | `sentence-transformers/all-MiniLM-L6-v2` |
+| Vector collection | `attention_is_all_you_need_v2` |
 
-Each evaluation example should be reviewed to ensure its expected evidence is correct.
+The dataset contains research questions and manually assigned relevant chunk identifiers.
 
-## 3. Retrieval evaluation
+This is a preliminary, single-paper benchmark. It is not representative of retrieval performance across the wider scientific literature.
+
+## 3. Retrieval metrics
 
 ### Recall@K
 
-Measures whether relevant passages appear within the top K retrieved results.
+Measures the proportion of relevant passages retrieved within the top K results.
 
 Recall@K = Relevant passages retrieved in top K / Total relevant passages
 
 ### Mean Reciprocal Rank (MRR)
 
-Measures how highly the first relevant result appears.
+Measures the ranking position of the first relevant result.
 
-MRR = Mean of reciprocal ranks of the first relevant result for each query.
+MRR is the mean reciprocal rank of the first relevant result across evaluation queries.
 
-Evaluate multiple retrieval configurations using the same dataset.
+### Query latency
 
-## 4. Answer evaluation
+Measures retrieval query execution time in milliseconds.
 
-### Citation precision
+The reported latency excludes dense embedding model warm-up and BM25 index construction.
 
-Measures whether cited passages actually support the claims they are attached to.
+## 4. Retrieval configurations
 
-### Faithfulness
+Three retrieval approaches are evaluated using the same dataset:
 
-Measures whether generated claims are supported by retrieved evidence.
+- **Dense retrieval:** semantic similarity using vector embeddings.
+- **BM25:** lexical retrieval using term-frequency and inverse-document-frequency scoring.
+- **Hybrid retrieval:** combines dense and BM25 rankings using Reciprocal Rank Fusion (RRF).
 
-### Answer completeness
+## 5. Measured results
 
-Measures whether the response addresses the important expected elements of the question.
+**Experiment:** `attention_is_all_you_need_retrieval_v2_comparison`
 
-Use human-reviewed examples alongside automated evaluation where appropriate.
+**Run date:** 2026-12-04
 
-## 5. Operational evaluation
+| Metric | Dense | BM25 | Hybrid |
+|---|---:|---:|---:|
+| Recall@1 | 0.2783 | 0.1867 | 0.2117 |
+| Recall@3 | 0.4733 | 0.4317 | 0.5233 |
+| Recall@5 | 0.5883 | 0.7550 | 0.6717 |
+| MRR | 0.6333 | 0.6567 | 0.6867 |
+| Average latency (ms) | 9.3727 | 0.2057 | 8.3818 |
+| Median latency (ms) | 8.6400 | 0.1741 | 8.3252 |
 
-Record:
+### Observations
 
-- End-to-end query latency.
-- Retrieval latency.
-- Model response latency.
-- Token usage where available.
-- Cost per query where provider pricing and usage data are available.
-- Tool execution failures.
-- Document processing failures.
+- Dense retrieval achieved the highest Recall@1.
+- BM25 achieved the highest Recall@5 and lowest query latency.
+- Hybrid retrieval achieved the highest Recall@3 and MRR.
+- Hybrid retrieval is a promising ranking configuration for this dataset, but it does not outperform the alternatives on every metric.
 
-## 6. Experiments
+Dense model warm-up: 7334.96 ms (excluded from query latency).
 
-Compare configurations systematically:
+BM25 index construction: 2.69 ms (excluded from query latency).
 
+### Limitations
+
+- Only one scientific paper was evaluated.
+- The dataset contains only 10 queries.
+- Relevant chunk labels are limited to this paper and dataset version.
+- Results may change with different papers, query distributions, chunking configurations and embedding models.
+- These results do not establish general retrieval quality or answer-generation quality.
+- Citation precision, answer faithfulness and answer completeness have not yet been evaluated.
+
+Do not generalize these preliminary measurements to larger research collections.
+
+## 6. Reproducing the experiment
+
+From the project root, run:
+
+    PYTHONPATH=src .venv/bin/python scripts/compare_retrieval.py
+
+The script evaluates dense, BM25 and hybrid retrieval and writes the comparison report to:
+
+    data/evaluation/reports/attention_is_all_you_need_v2_comparison.json
+
+The experiment uses the versioned evaluation dataset and its existing vector collection.
+
+## 7. Evaluation infrastructure
+
+Implemented:
+
+- Versioned retrieval evaluation dataset.
+- Recall@K calculation.
+- Mean Reciprocal Rank calculation.
+- Retrieval evaluation runner.
+- Dense retrieval evaluation.
+- BM25 retrieval evaluation.
+- Hybrid retrieval evaluation using RRF.
+- Query latency measurement.
+- JSON result reporting.
+- Automated tests for evaluation and retrieval components.
+
+Not yet evaluated:
+
+- Citation precision.
+- Answer faithfulness.
+- Answer completeness.
+- End-to-end model response latency.
+- Token usage and cost per query.
+- Multi-paper retrieval generalization.
+
+## 8. Future experiments
+
+Planned experiments:
+
+- Multiple research papers and larger query datasets.
 - Different chunk sizes and overlap settings.
-- Different embedding models.
-- Semantic retrieval versus hybrid retrieval.
+- Alternative embedding models.
+- Hybrid retrieval parameter tuning.
 - Retrieval with and without reranking.
-- Different top-K values.
+- Citation quality and answer faithfulness evaluation.
+- Retrieval performance under larger document collections.
 
-Change one major variable at a time where practical.
+Change one major variable at a time where practical and preserve dataset versions for fair comparisons.
 
-Use the same evaluation dataset for fair comparisons.
-
-## 7. Result reporting
+## 9. Reporting requirements
 
 For every experiment, record:
 
-- Experiment identifier.
-- Date.
+- Experiment identifier and date.
 - Code version or Git commit.
 - Dataset version.
-- Configuration.
+- Retrieval configuration.
 - Measured metrics.
 - Relevant observations.
 - Known limitations.
 
-Do not report scores until the experiment has actually run.
-
-## 8. Current status
-
-Evaluation infrastructure and dataset are not yet implemented.
-
-No retrieval, citation-quality or answer-quality scores are currently available.
-
-The first evaluation dataset will be created after the retrieval pipeline is implemented.
+Never report scores until the experiment has actually run.

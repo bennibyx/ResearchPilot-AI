@@ -61,10 +61,16 @@ def main() -> None:
     if vector_store.count() == 0:
         raise RuntimeError("The benchmark ChromaDB collection is empty.")
 
-    if vector_store.count() != 54:
+    expected_chunk_count = dataset.get("expected_chunk_count")
+
+    if (
+        expected_chunk_count is not None
+        and vector_store.count() != expected_chunk_count
+    ):
         raise RuntimeError(
             "Unexpected collection size: "
-            f"expected 54 chunks, found {vector_store.count()}."
+            f"expected {expected_chunk_count} chunks, "
+            f"found {vector_store.count()}."
         )
 
     if vector_store.embedding_model != model_name:

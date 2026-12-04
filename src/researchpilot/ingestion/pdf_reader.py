@@ -6,6 +6,7 @@ from researchpilot.ingestion.models import (
     DocumentMetadata,
     IngestedDocument,
     PageContent,
+    PDFTextBlock,
 )
 
 
@@ -18,6 +19,7 @@ def extract_pdf(
     max_file_size_bytes: int = DEFAULT_MAX_PDF_SIZE_BYTES,
     max_pages: int = DEFAULT_MAX_PDF_PAGES,
 ) -> IngestedDocument:
+
     path = Path(pdf_path)
 
     if not path.exists():
@@ -55,6 +57,7 @@ def extract_pdf(
         ) from exc
 
     with document:
+
         if document.needs_pass:
             raise ValueError("Password-protected PDFs are not supported")
 
@@ -66,7 +69,32 @@ def extract_pdf(
         pages = []
 
         for page_number, page in enumerate(document, start=1):
+
+            # Preserve the original flattened text for compatibility.
             text = page.get_text("text").strip()
+
+            # Extract spatially structured text blocks.
+            text_blocks = []
+
+            for block in page.get_text("blocks"):
+
+                x0, y0, x1, y1 = block[:4]
+                block_text = block[4]
+                block_index = block[5]
+                block_type = block[6]
+
+                # PyMuPDF block type 0 represents text.
+                # Image blocks are not stored as text.
+                if block_type != 0 or not block_text.strip():
+                    continue
+
+                text_blocks.append(
+                    PDFTextBlock(
+                        block_index=block_index,
+                        text=block_text.strip(),
+                        bbox=(x0, y0, x1, y1),
+                    )
+                )
 
             pages.append(
                 PageContent(
@@ -75,6 +103,7 @@ def extract_pdf(
                     character_count=len(text),
                     has_text=bool(text),
                     image_count=len(page.get_images(full=True)),
+                    text_blocks=text_blocks,
                 )
             )
 

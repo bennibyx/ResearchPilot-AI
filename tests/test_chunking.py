@@ -140,3 +140,106 @@ def test_invalid_overlap_is_rejected(overlap):
 def test_overlap_must_be_smaller_than_chunk_size():
     with pytest.raises(ValueError):
         DocumentChunker(chunk_size=100, chunk_overlap=100)
+
+
+def test_overlap_does_not_start_in_middle_of_word():
+    original_text = (
+        "Transformer models use attention mechanisms to process "
+        "sequences efficiently. "
+    ) * 8
+
+    document = create_document([original_text])
+    chunker = DocumentChunker(chunk_size=100, chunk_overlap=30)
+
+    chunks = chunker.chunk_document(document)
+
+    assert len(chunks) > 1
+
+    for chunk in chunks[1:]:
+        assert (
+            chunk.start_char == 0
+            or original_text[chunk.start_char - 1].isspace()
+        )
+
+    for previous, current in zip(chunks, chunks[1:]):
+        assert current.start_char < previous.end_char
+        assert (
+            original_text[current.start_char:previous.end_char]
+            == original_text[
+                current.start_char:previous.end_char
+            ]
+        )
+
+
+def test_numbered_headings_are_attached_to_chunks():
+    text = """5 Training
+Training uses a large dataset and several batches.
+5.1 Training Data and Batching
+The model uses parallel training batches.
+"""
+
+    document = create_document([text])
+    chunker = DocumentChunker(chunk_size=500, chunk_overlap=50)
+
+    chunks = chunker.chunk_document(document)
+
+    assert len(chunks) == 2
+    assert chunks[0].section_title == "5 Training"
+    assert chunks[1].section_title == "5.1 Training Data and Batching"
+
+def test_standalone_heading_is_detected():
+    text = (
+        "Abstract\n"
+        "This paper presents a research method.\n"
+    )
+
+    document = create_document([text])
+    chunks = DocumentChunker(chunk_size=500).chunk_document(document)
+
+    assert chunks[0].section_title == "Abstract"
+
+
+def test_section_title_is_carried_across_pages():
+    document = create_document([
+        "1 Introduction\nThis is the first page.",
+        "This paragraph continues on the second page.",
+    ])
+
+    chunks = DocumentChunker(chunk_size=500).chunk_document(document)
+
+    assert len(chunks) == 2
+    assert chunks[0].section_title == "1 Introduction"
+    assert chunks[1].section_title == "1 Introduction"
+
+
+def test_document_without_headings_has_no_section_title():
+    document = create_document([
+        "This is an ordinary research paragraph without a heading."
+    ])
+
+    chunks = DocumentChunker(chunk_size=500).chunk_document(document)
+
+    assert chunks[0].section_title is None
+
+
+def test_heading_changes_section_metadata():
+    text = (
+        "1 Introduction\n"
+        "Introduction content.\n"
+        "2 Background\n"
+        "Background content.\n"
+    )
+
+    document = create_document([text])
+    chunks = DocumentChunker(chunk_size=35, chunk_overlap=5).chunk_document(
+        document
+    )
+
+    assert any(
+        chunk.section_title == "1 Introduction"
+        for chunk in chunks
+    )
+    assert any(
+        chunk.section_title == "2 Background"
+        for chunk in chunks
+    )

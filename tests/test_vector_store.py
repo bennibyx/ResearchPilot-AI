@@ -222,3 +222,35 @@ def test_delete_rejects_empty_document_id(tmp_path):
 
     with pytest.raises(ValueError, match="cannot be empty"):
         store.delete_document("   ")
+
+def test_search_restores_section_title(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    result = make_result(
+        "1 Introduction\n"
+        "Attention mechanisms help models process context effectively."
+    )
+
+    store.add_document(result)
+
+    retrieved = store.search(
+        query_embedding=result.chunks[0].embedding,
+        top_k=1,
+    )
+
+    assert len(retrieved) == 1
+    assert retrieved[0].section_title == "1 Introduction"
+
+
+def test_get_all_chunks_restores_section_title(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    result = make_result(
+        "1 Introduction\n"
+        "Attention mechanisms help models process context effectively."
+    )
+
+    store.add_document(result)
+
+    retrieved = store.get_all_chunks()
+
+    assert len(retrieved) == 1
+    assert retrieved[0].section_title == "1 Introduction"

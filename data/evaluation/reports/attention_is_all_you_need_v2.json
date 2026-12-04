@@ -1,0 +1,253 @@
+{
+  "dataset_name": "attention_is_all_you_need_retrieval_v2",
+  "paper_title": "Attention Is All You Need",
+  "document_id": "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "collection_name": "attention_is_all_you_need_v2",
+  "collection_chunk_count": 55,
+  "warmup_duration_ms": 6997.339,
+  "warmup_excluded_from_query_latency": true,
+  "evaluated_at_utc": "2026-12-04T06:22:57.080465+00:00",
+  "query_count": 10,
+  "top_k": 5,
+  "metrics": {
+    "recall_at_1": 0.2783333333333333,
+    "recall_at_3": 0.47333333333333333,
+    "recall_at_5": 0.5883333333333334,
+    "mean_reciprocal_rank": 0.6333333333333333,
+    "average_query_latency_ms": 10.30804990004981,
+    "median_query_latency_ms": 9.970687500072017
+  },
+  "query_results": [
+    {
+      "query_id": "q01",
+      "question": "What limitations of recurrent sequence models motivated the Transformer, and what alternative did the authors propose?",
+      "relevant_chunk_count": 4,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-2:chunk-4",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-2:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-1:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-2:chunk-0"
+      ],
+      "retrieved_pages": [
+        2,
+        2,
+        1,
+        5,
+        2
+      ],
+      "recall_at_1": 0.25,
+      "recall_at_3": 0.5,
+      "recall_at_5": 0.75,
+      "latency_ms": 13.927
+    },
+    {
+      "query_id": "q02",
+      "question": "How many layers and sublayers are in the Transformer encoder and decoder, and what does each sublayer do?",
+      "relevant_chunk_count": 2,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-3:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-3:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-0"
+      ],
+      "retrieved_pages": [
+        3,
+        3,
+        5,
+        5,
+        6
+      ],
+      "recall_at_1": 0.5,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "latency_ms": 11.935
+    },
+    {
+      "query_id": "q03",
+      "question": "How is scaled dot-product attention computed, and why are the dot products scaled?",
+      "relevant_chunk_count": 3,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-4:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-4:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-4:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-9:chunk-1"
+      ],
+      "retrieved_pages": [
+        4,
+        4,
+        4,
+        5,
+        9
+      ],
+      "recall_at_1": 0.3333333333333333,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "latency_ms": 10.672
+    },
+    {
+      "query_id": "q04",
+      "question": "How does multi-head attention combine its attention heads, and what benefit does it provide?",
+      "relevant_chunk_count": 2,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-4:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-13:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-4:chunk-2"
+      ],
+      "retrieved_pages": [
+        5,
+        4,
+        13,
+        5,
+        4
+      ],
+      "recall_at_1": 0.5,
+      "recall_at_3": 0.5,
+      "recall_at_5": 1.0,
+      "latency_ms": 9.836
+    },
+    {
+      "query_id": "q05",
+      "question": "Why does the Transformer use positional encodings, and which positional encoding functions did the authors choose?",
+      "relevant_chunk_count": 3,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-3:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-9:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-2"
+      ],
+      "retrieved_pages": [
+        5,
+        3,
+        6,
+        9,
+        5
+      ],
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.3333333333333333,
+      "recall_at_5": 0.3333333333333333,
+      "latency_ms": 8.934
+    },
+    {
+      "query_id": "q06",
+      "question": "How do self-attention, recurrent, and convolutional layers compare in computational complexity and sequential operations?",
+      "relevant_chunk_count": 5,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-4",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-3",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-7:chunk-1"
+      ],
+      "retrieved_pages": [
+        6,
+        6,
+        6,
+        6,
+        7
+      ],
+      "recall_at_1": 0.2,
+      "recall_at_3": 0.4,
+      "recall_at_5": 0.8,
+      "latency_ms": 10.105
+    },
+    {
+      "query_id": "q07",
+      "question": "What hardware, training schedules, and optimizer settings did the authors use for the Transformer models?",
+      "relevant_chunk_count": 2,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-3",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-9:chunk-0"
+      ],
+      "retrieved_pages": [
+        8,
+        8,
+        8,
+        8,
+        9
+      ],
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "latency_ms": 8.458
+    },
+    {
+      "query_id": "q08",
+      "question": "According to Table 2, what BLEU scores did the Transformer base and big models achieve on WMT 2014 English-German and English-French translation?",
+      "relevant_chunk_count": 1,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-8:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-9:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-1:chunk-1"
+      ],
+      "retrieved_pages": [
+        8,
+        8,
+        8,
+        9,
+        1
+      ],
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "latency_ms": 9.802
+    },
+    {
+      "query_id": "q09",
+      "question": "What did the ablation experiments reveal about attention head count, key dimension, model size, dropout, and positional embeddings?",
+      "relevant_chunk_count": 3,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-3:chunk-1",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-6:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-5:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-7:chunk-2",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-10:chunk-3"
+      ],
+      "retrieved_pages": [
+        3,
+        6,
+        5,
+        7,
+        10
+      ],
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "latency_ms": 8.574
+    },
+    {
+      "query_id": "q10",
+      "question": "What are the authors' main conclusions and proposed future research directions?",
+      "relevant_chunk_count": 3,
+      "retrieved_chunk_ids": [
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-14:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-15:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-12:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-1:chunk-0",
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5:page-11:chunk-4"
+      ],
+      "retrieved_pages": [
+        14,
+        15,
+        12,
+        1,
+        11
+      ],
+      "recall_at_1": 0.0,
+      "recall_at_3": 0.0,
+      "recall_at_5": 0.0,
+      "latency_ms": 10.838
+    }
+  ]
+}

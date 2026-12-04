@@ -228,3 +228,43 @@ def test_extract_pdf_preserves_metadata(tmp_path):
     assert result.metadata.author == "ResearchPilot Author"
     assert result.metadata.subject == "Scientific Research"
     assert result.metadata.creator == "ResearchPilot Test Suite"
+
+
+def test_extract_pdf_preserves_structured_text_blocks(tmp_path):
+    pdf_path = tmp_path / "structured.pdf"
+
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Introduction to ResearchPilot")
+    page.insert_text((72, 120), "Structured PDF extraction")
+    document.save(pdf_path)
+    document.close()
+
+    result = extract_pdf(pdf_path)
+    extracted_page = result.pages[0]
+
+    assert len(extracted_page.text_blocks) == 2
+
+    first_block, second_block = extracted_page.text_blocks
+
+    assert first_block.block_index == 0
+    assert second_block.block_index == 1
+    assert "Introduction to ResearchPilot" in first_block.text
+    assert "Structured PDF extraction" in second_block.text
+
+    for block in extracted_page.text_blocks:
+        x0, y0, x1, y1 = block.bbox
+        assert x1 >= x0
+        assert y1 >= y0
+
+    assert "Introduction to ResearchPilot" in extracted_page.text
+
+
+def test_extract_pdf_empty_page_has_no_text_blocks(tmp_path):
+    pdf_path = tmp_path / "empty_page.pdf"
+    create_pdf(pdf_path, [""])
+
+    result = extract_pdf(pdf_path)
+
+    assert result.pages[0].text_blocks == []
+    assert result.pages[0].has_text is False

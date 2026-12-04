@@ -3,12 +3,33 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+class PDFTextBlock(BaseModel):
+    """A text block extracted from a PDF with its original page coordinates."""
+
+    block_index: int = Field(ge=0)
+    text: str = Field(min_length=1)
+    bbox: tuple[float, float, float, float]
+
+    @model_validator(mode="after")
+    def validate_block(self):
+        if not self.text.strip():
+            raise ValueError("PDF text block cannot contain only whitespace")
+
+        x0, y0, x1, y1 = self.bbox
+
+        if x1 < x0 or y1 < y0:
+            raise ValueError("Invalid PDF text block coordinates")
+
+        return self
+
+
 class PageContent(BaseModel):
     page_number: int = Field(ge=1)
     text: str
     character_count: int = Field(ge=0)
     has_text: bool
     image_count: int = Field(default=0, ge=0)
+    text_blocks: list[PDFTextBlock] = Field(default_factory=list)
 
     @property
     def scan_suspected(self) -> bool:
