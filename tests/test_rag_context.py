@@ -157,3 +157,92 @@ def test_assembler_rejects_non_list_chunks():
 def test_assembler_rejects_invalid_chunk_type():
     with pytest.raises(TypeError, match="Every chunk must be a RetrievedChunk"):
         ContextAssembler().assemble("Explain attention", ["not a chunk"])
+
+
+def test_balanced_assembler_represents_both_documents():
+    chunks = [
+        make_chunk(chunk_id="a1", document_id="doc-a"),
+        make_chunk(
+            chunk_id="b1",
+            document_id="doc-b",
+            document_name="longformer.pdf",
+        ),
+        make_chunk(chunk_id="a2", document_id="doc-a"),
+        make_chunk(
+            chunk_id="b2",
+            document_id="doc-b",
+            document_name="longformer.pdf",
+        ),
+    ]
+
+    result = ContextAssembler(balance_documents=True).assemble(
+        "Compare papers",
+        chunks,
+    )
+
+    represented = {item.document_id for item in result.evidence}
+
+    assert represented == {"doc-a", "doc-b"}
+    assert len(result.evidence) == 4
+    assert [item.evidence_id for item in result.evidence] == [
+        "E1", "E2", "E3", "E4"
+    ]
+
+
+def test_balanced_assembler_skips_large_passage_and_includes_other_paper():
+    chunks = [
+        make_chunk(
+            chunk_id="large-a",
+            document_id="doc-a",
+            text="A" * 1000,
+        ),
+        make_chunk(
+            chunk_id="small-a",
+            document_id="doc-a",
+            text="Small A evidence.",
+        ),
+        make_chunk(
+            chunk_id="small-b",
+            document_id="doc-b",
+            document_name="longformer.pdf",
+            text="Small B evidence.",
+        ),
+    ]
+
+    small_b_context = ContextAssembler().assemble(
+        "Compare papers",
+        [chunks[2]],
+    )
+    budget = small_b_context.context_char_count
+
+    result = ContextAssembler(
+        max_context_chars=budget,
+        balance_documents=True,
+    ).assemble("Compare papers", chunks)
+
+    included_ids = {item.chunk_id for item in result.evidence}
+
+    assert "large-a" not in included_ids
+    assert "small-b" in included_ids
+    assert result.context_char_count <= budget
+    assert "large-a" in result.excluded_chunk_ids
+
+
+def test_unbalanced_assembler_preserves_original_selection_order():
+    chunks = [
+        make_chunk(chunk_id="a1", document_id="doc-a"),
+        make_chunk(
+            chunk_id="b1",
+            document_id="doc-b",
+            document_name="longformer.pdf",
+        ),
+    ]
+
+    result = ContextAssembler().assemble("Compare papers", chunks)
+
+    assert [item.chunk_id for item in result.evidence] == ["a1", "b1"]
+
+
+def test_assembler_rejects_non_boolean_balance_option():
+    with pytest.raises(ValueError, match="balance_documents"):
+        ContextAssembler(balance_documents=1)

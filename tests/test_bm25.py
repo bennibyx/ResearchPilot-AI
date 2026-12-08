@@ -4,9 +4,14 @@ from researchpilot.retrieval.bm25 import BM25Retriever
 from researchpilot.retrieval.vector_store import RetrievedChunk
 
 
-def make_chunk(chunk_id: str, text: str, page: int = 1):
+def make_chunk(
+    chunk_id: str,
+    text: str,
+    page: int = 1,
+    document_id: str = "test-document",
+):
     return RetrievedChunk(
-        document_id="test-document",
+        document_id=document_id,
         chunk_id=chunk_id,
         document_name="test-paper.pdf",
         page_number=page,
@@ -114,3 +119,90 @@ def test_bm25_rejects_duplicate_chunk_ids():
 
 def test_bm25_handles_empty_collection():
     assert BM25Retriever([]).retrieve("attention") == []
+
+
+def test_bm25_filters_to_selected_documents():
+    chunks = [
+        make_chunk(
+            "paper-a",
+            "Transformer attention mechanism",
+            document_id="paper-a",
+        ),
+        make_chunk(
+            "paper-b",
+            "Adam optimizer warmup training",
+            document_id="paper-b",
+        ),
+    ]
+
+    results = BM25Retriever(chunks).retrieve(
+        "Adam optimizer",
+        document_ids=["paper-b"],
+    )
+
+    assert [chunk.chunk_id for chunk in results] == ["paper-b"]
+
+
+def test_bm25_supports_multiple_selected_documents():
+    chunks = [
+        make_chunk("one", "Attention mechanism", document_id="paper-a"),
+        make_chunk("two", "Attention heads", document_id="paper-b"),
+        make_chunk("three", "Attention optimization", document_id="paper-c"),
+    ]
+
+    results = BM25Retriever(chunks).retrieve(
+        "attention",
+        document_ids=["paper-a", "paper-c"],
+    )
+
+    assert {chunk.document_id for chunk in results} == {
+        "paper-a",
+        "paper-c",
+    }
+
+
+def test_bm25_returns_empty_for_empty_document_selection():
+    retriever = BM25Retriever([
+        make_chunk("one", "Attention mechanism"),
+    ])
+
+    assert retriever.retrieve(
+        "attention",
+        document_ids=[],
+    ) == []
+
+
+def test_bm25_returns_empty_for_unknown_document_id():
+    retriever = BM25Retriever([
+        make_chunk("one", "Attention mechanism"),
+    ])
+
+    assert retriever.retrieve(
+        "attention",
+        document_ids=["unknown-paper"],
+    ) == []
+
+
+@pytest.mark.parametrize(
+    ("document_ids", "error", "message"),
+    [
+        ("paper-a", TypeError, "sequence of strings"),
+        ([123], TypeError, "Every document ID"),
+        ([" "], ValueError, "cannot be empty"),
+        (["paper-a", "paper-a"], ValueError, "unique"),
+    ],
+)
+def test_bm25_rejects_invalid_document_selections(
+    document_ids,
+    error,
+    message,
+):
+    retriever = BM25Retriever([
+        make_chunk("one", "Attention mechanism"),
+    ])
+
+    with pytest.raises(error, match=message):
+        retriever.retrieve(
+            "attention",
+            document_ids=document_ids,
+        )

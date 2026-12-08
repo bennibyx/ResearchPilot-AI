@@ -7,6 +7,7 @@ from researchpilot.ingestion.models import (
     IngestedDocument,
     PageContent,
     PDFTextBlock,
+    PDFTextSpan,
 )
 
 
@@ -96,6 +97,32 @@ def extract_pdf(
                     )
                 )
 
+            text_spans = []
+            page_dict = page.get_text("dict")
+
+            for block_index, block in enumerate(page_dict["blocks"]):
+                if block.get("type") != 0:
+                    continue
+
+                for line_index, line in enumerate(block.get("lines", [])):
+                    for span in line.get("spans", []):
+                        span_text = span["text"]
+
+                        if not span_text.strip():
+                            continue
+
+                        text_spans.append(
+                            PDFTextSpan(
+                                text=span_text,
+                                font=span["font"],
+                                font_size=span["size"],
+                                font_flags=span["flags"],
+                                bbox=tuple(span["bbox"]),
+                                block_index=block_index,
+                                line_index=line_index,
+                            )
+                        )
+
             pages.append(
                 PageContent(
                     page_number=page_number,
@@ -104,6 +131,7 @@ def extract_pdf(
                     has_text=bool(text),
                     image_count=len(page.get_images(full=True)),
                     text_blocks=text_blocks,
+                    text_spans=text_spans,
                 )
             )
 

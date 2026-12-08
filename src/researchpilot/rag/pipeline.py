@@ -2,7 +2,9 @@
 
 import logging
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from researchpilot.rag.answer import ResearchAnswer
 from researchpilot.rag.citation_resolver import (
@@ -12,11 +14,22 @@ from researchpilot.rag.citation_resolver import (
 from researchpilot.rag.citation_validation import CitationValidator
 from researchpilot.rag.context import AssembledContext, ContextAssembler
 from researchpilot.rag.provider import ResearchAnswerProvider
-from researchpilot.retrieval.retriever import ResearchRetriever
 from researchpilot.retrieval.vector_store import RetrievedChunk
 
 
 logger = logging.getLogger(__name__)
+
+
+class RetrieverProtocol(Protocol):
+    """Interface required by the RAG pipeline."""
+
+    def retrieve(
+        self,
+        question: str,
+        top_k: int = 5,
+        document_ids: Sequence[str] | None = None,
+    ) -> list[RetrievedChunk]:
+        ...
 
 
 @dataclass(frozen=True)
@@ -34,7 +47,7 @@ class ResearchAnswerPipeline:
 
     def __init__(
         self,
-        retriever: ResearchRetriever,
+        retriever: RetrieverProtocol,
         context_assembler: ContextAssembler,
         provider: ResearchAnswerProvider,
     ) -> None:
@@ -46,6 +59,7 @@ class ResearchAnswerPipeline:
         self,
         question: str,
         top_k: int = 5,
+        document_ids: Sequence[str] | None = None,
     ) -> ResearchAnswerResult:
         """Generate an answer and resolve its evidence citations."""
 
@@ -61,6 +75,7 @@ class ResearchAnswerPipeline:
         retrieved_chunks = self.retriever.retrieve(
             question=question,
             top_k=top_k,
+            document_ids=document_ids,
         )
 
         logger.info(

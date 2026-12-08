@@ -5,9 +5,14 @@ from researchpilot.retrieval.hybrid_retriever import HybridRetriever
 from researchpilot.retrieval.vector_store import RetrievedChunk
 
 
-def make_chunk(chunk_id: str, text: str, page: int = 1):
+def make_chunk(
+    chunk_id: str,
+    text: str,
+    page: int = 1,
+    document_id: str = "test-document",
+):
     return RetrievedChunk(
-        document_id="test-document",
+        document_id=document_id,
         chunk_id=chunk_id,
         document_name="test-paper.pdf",
         page_number=page,
@@ -25,11 +30,27 @@ class FakeDenseRetriever:
         self.results = results
         self.last_question = None
         self.last_top_k = None
+        self.last_document_ids = None
 
-    def retrieve(self, question: str, top_k: int = 5):
+    def retrieve(
+        self,
+        question: str,
+        top_k: int = 5,
+        document_ids=None,
+    ):
         self.last_question = question
         self.last_top_k = top_k
-        return self.results[:top_k]
+        self.last_document_ids = document_ids
+
+        results = self.results
+        if document_ids is not None:
+            selected_ids = set(document_ids)
+            results = [
+                chunk for chunk in results
+                if chunk.document_id in selected_ids
+            ]
+
+        return results[:top_k]
 
 
 def make_hybrid():
@@ -120,3 +141,61 @@ def test_hybrid_rejects_invalid_rrf_k(rrf_k):
             BM25Retriever([]),
             rrf_k=rrf_k,
         )
+
+
+
+def test_hybrid_forwards_document_selection_to_both_retrievers():
+    chunks = [
+        make_chunk("a", "Adam optimizer", document_id="paper-a"),
+        make_chunk("b", "Adam training", document_id="paper-b"),
+        make_chunk("c", "Attention mechanism", document_id="paper-c"),
+    ]
+
+    dense = FakeDenseRetriever(chunks)
+    bm25 = BM25Retriever(chunks)
+    hybrid = HybridRetriever(dense, bm25)
+
+    results = hybrid.retrieve(
+        "Adam optimizer",
+        document_ids=["paper-a", "paper-b"],
+    )
+
+    assert dense.last_document_ids == ["paper-a", "paper-b"]
+    assert all(
+        chunk.document_id in {"paper-a", "paper-b"}
+        for chunk in results
+    )
+
+
+def test_hybrid_returns_only_selected_papers():
+    chunks = [
+        make_chunk("a", "Adam optimizer warmup", document_id="paper-a"),
+        make_chunk("b", "Adam optimizer training", document_id="paper-b"),
+        make_chunk("c", "Adam optimizer schedule", document_id="paper-c"),
+    ]
+
+    hybrid = HybridRetriever(
+        FakeDenseRetriever(chunks),
+        BM25Retriever(chunks),
+    )
+
+    results = hybrid.retrieve(
+        "Adam optimizer",
+        top_k=5,
+        document_ids=["paper-b"],
+    )
+
+    assert results
+    assert {chunk.document_id for chunk in results} == {"paper-b"}
+
+
+def test_hybrid_returns_empty_for_empty_document_selection():
+    hybrid, dense = make_hybrid()
+
+    results = hybrid.retrieve(
+        "Adam optimizer",
+        document_ids=[],
+    )
+
+    assert results == []
+    assert dense.last_document_ids == []

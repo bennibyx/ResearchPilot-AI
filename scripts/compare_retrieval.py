@@ -47,22 +47,28 @@ def main() -> None:
     )
 
     expected_count = dataset.get("expected_chunk_count")
-    actual_count = store.count()
+    collection_count = store.count()
 
-    if actual_count == 0:
+    if collection_count == 0:
         raise RuntimeError("The benchmark ChromaDB collection is empty.")
-
-    if expected_count is not None and actual_count != expected_count:
-        raise RuntimeError(
-            f"Expected {expected_count} chunks, found {actual_count}."
-        )
 
     if store.embedding_model != model_name:
         raise RuntimeError("Dataset and collection embedding models differ.")
 
     chunks = store.get_all_chunks()
-    chunk_ids = {chunk.chunk_id for chunk in chunks}
+    benchmark_chunks = [
+        chunk for chunk in chunks
+        if chunk.document_id == dataset["document_id"]
+    ]
+    benchmark_count = len(benchmark_chunks)
 
+    if expected_count is not None and benchmark_count != expected_count:
+        raise RuntimeError(
+            f"Expected {expected_count} chunks for the benchmark document, "
+            f"found {benchmark_count}."
+        )
+
+    chunk_ids = {chunk.chunk_id for chunk in benchmark_chunks}
     for query in dataset["queries"]:
         for relevant_id in query["relevant_chunk_ids"]:
             if relevant_id not in chunk_ids:
@@ -72,7 +78,8 @@ def main() -> None:
 
     print(f"Dataset: {dataset['dataset_name']}")
     print(f"Collection: {store_config['collection_name']}")
-    print(f"Chunks: {actual_count}")
+    print(f"Collection chunks: {collection_count}")
+    print(f"Benchmark document chunks: {benchmark_count}")
     print(f"Queries: {len(dataset['queries'])}")
     print(f"Embedding model: {model_name}")
 
@@ -84,7 +91,7 @@ def main() -> None:
     )
 
     bm25_started = perf_counter()
-    bm25 = BM25Retriever(chunks)
+    bm25 = BM25Retriever(benchmark_chunks)
     bm25_build_ms = (perf_counter() - bm25_started) * 1000
 
     hybrid = HybridRetriever(
@@ -112,6 +119,7 @@ def main() -> None:
             retriever=retriever,
             queries=dataset["queries"],
             top_k=args.top_k,
+            document_ids=[dataset["document_id"]],
         )
 
         print("Metrics:")
@@ -124,7 +132,8 @@ def main() -> None:
         "document_id": dataset["document_id"],
         "embedding_model": model_name,
         "collection_name": store_config["collection_name"],
-        "collection_chunk_count": actual_count,
+        "collection_chunk_count": collection_count,
+        "benchmark_document_chunk_count": benchmark_count,
         "query_count": len(dataset["queries"]),
         "top_k": args.top_k,
         "hybrid_candidate_multiplier": 3,

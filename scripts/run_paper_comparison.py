@@ -1,0 +1,315 @@
+"""Run an evidence-grounded, dimension-aware multi-paper comparison."""
+
+import json
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+from researchpilot.retrieval.vector_store import ChromaVectorStore
+from researchpilot.retrieval.embeddings import EmbeddingService
+from researchpilot.retrieval.retriever import ResearchRetriever
+from researchpilot.retrieval.bm25 import BM25Retriever
+from researchpilot.retrieval.hybrid_retriever import HybridRetriever
+from researchpilot.rag.context import ContextAssembler
+from researchpilot.research.comparison import PaperComparisonPipeline
+from researchpilot.research.dimension_retriever import (
+    DimensionAwareEvidenceRetriever,
+)
+from researchpilot.research.ollama_provider import (
+    OllamaPaperComparisonProvider,
+)
+
+
+COLLECTION = "attention_is_all_you_need_v2"
+STORE_PATH = Path("data/evaluation/chroma")
+
+DOCUMENTS = {
+    "attention_is_all_you_need.pdf":
+        "93ec7fe745d3a092c154c1c67f82eb3174f897bb4f167b0e6d8a3fb6575093f5",
+    "longformer.pdf":
+        "4ab3177a0ca1555149edf8b12be04485dbc294ab1baa0386f7a6776fa671da08",
+}
+
+QUESTION = (
+    "Compare the research objectives, methodologies, datasets, "
+    "experimental setups, evaluation metrics, results, and limitations "
+    "of the Transformer and Longformer papers. Attribute every claim "
+    "to the correct source paper. Distinguish direct author-reported "
+    "facts from your own inferences. Do not invent missing details."
+)
+
+TOP_K_PER_DIMENSION = 3
+MAX_CONTEXT_CHARS = 12000
+
+REPORT_PATH = Path(
+    "data/evaluation/reports/"
+    "attention_is_all_you_need_v2_comparison_scope_v12.json"
+)
+
+
+def main():
+    if REPORT_PATH.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing report: {REPORT_PATH}"
+        )
+
+    store = ChromaVectorStore(
+        persist_directory=STORE_PATH,
+        collection_name=COLLECTION,
+    )
+
+    try:
+        print("Loading stored research chunks...")
+        all_chunks = store.get_all_chunks()
+
+        actual_documents = {chunk.document_id for chunk in all_chunks}
+        expected_documents = set(DOCUMENTS.values())
+
+        if actual_documents != expected_documents:
+            raise RuntimeError(
+                "Stored document IDs do not match the expected papers. "
+                f"Found: {actual_documents}"
+            )
+
+        print(f"Verified {len(all_chunks)} chunks across two papers.")
+
+        embedding_service = EmbeddingService()
+
+        dense_retriever = ResearchRetriever(
+            embedding_service=embedding_service,
+            vector_store=store,
+        )
+
+        bm25_retriever = BM25Retriever(all_chunks)
+
+        hybrid_retriever = HybridRetriever(
+            dense_retriever=dense_retriever,
+            bm25_retriever=bm25_retriever,
+        )
+
+        dimension_retriever = DimensionAwareEvidenceRetriever(
+            hybrid_retriever,
+            top_k_per_dimension=TOP_K_PER_DIMENSION,
+        )
+
+        selected_document_ids = list(DOCUMENTS.values())
+
+        print("\nRunning dimension-aware retrieval...")
+        print(
+            f"Queries per paper: "
+            f"{TOP_K_PER_DIMENSION * 0 + 7}"
+        )
+
+        retrieval_result = dimension_retriever.retrieve(
+            selected_document_ids
+        )
+
+        if not retrieval_result.candidates:
+            raise RuntimeError("No evidence candidates were retrieved.")
+
+        retrieved_chunks = retrieval_result.chunks
+
+        document_names = {
+            document_id: paper_name
+            for paper_name, document_id in DOCUMENTS.items()
+        }
+
+        retrieval_details = {
+            paper_name: []
+            for paper_name in DOCUMENTS
+        }
+
+        for candidate_rank, candidate in enumerate(
+            retrieval_result.candidates,
+            start=1,
+        ):
+            chunk = candidate.chunk
+            paper_name = document_names[chunk.document_id]
+
+            retrieval_details[paper_name].append(
+                {
+                    "candidate_rank": candidate_rank,
+                    "document_id": chunk.document_id,
+                    "document_name": chunk.document_name,
+                    "chunk_id": chunk.chunk_id,
+                    "page_number": chunk.page_number,
+                    "section_title": chunk.section_title,
+                    "text": chunk.text,
+                    "distance": chunk.distance,
+                    "dimension_matches": [
+                        {
+                            "dimension": match.dimension,
+                            "query": match.query,
+                            "rank": match.rank,
+                        }
+                        for match in candidate.matches
+                    ],
+                    "included_in_context": False,
+                    "evidence_id": None,
+                }
+            )
+
+        for paper_name, passages in retrieval_details.items():
+            if not passages:
+                raise RuntimeError(
+                    f"No evidence retrieved for {paper_name}"
+                )
+
+            print(
+                f"  {paper_name}: {len(passages)} unique passages"
+            )
+
+        print(
+            "\nTotal unique retrieval candidates:",
+            len(retrieved_chunks),
+        )
+
+        assembler = ContextAssembler(
+            max_context_chars=MAX_CONTEXT_CHARS,
+            balance_documents=True,
+        )
+
+        context = assembler.assemble(
+            QUESTION,
+            retrieved_chunks,
+        )
+
+        selected_evidence = {
+            (item.document_id, item.chunk_id): item
+            for item in context.evidence
+        }
+
+        for passages in retrieval_details.values():
+            for passage in passages:
+                evidence = selected_evidence.get(
+                    (passage["document_id"], passage["chunk_id"])
+                )
+
+                if evidence is not None:
+                    passage["included_in_context"] = True
+                    passage["evidence_id"] = evidence.evidence_id
+
+        represented_documents = {
+            item.document_id for item in context.evidence
+        }
+
+        if represented_documents != expected_documents:
+            raise RuntimeError(
+                "Assembled context does not represent both selected papers."
+            )
+
+        if not context.evidence:
+            raise RuntimeError("Context assembler selected no evidence.")
+
+        print("\nEvidence passages assembled:", len(context.evidence))
+        print(
+            "Context size:",
+            context.context_char_count,
+            "characters",
+        )
+
+        print("\nEvidence selection by paper and dimension:")
+
+        for paper_name, passages in retrieval_details.items():
+            included = sum(
+                passage["included_in_context"]
+                for passage in passages
+            )
+            print(
+                f"  {paper_name}: "
+                f"{included}/{len(passages)} passages included"
+            )
+
+        print("\nConnecting to local Ollama...")
+
+        provider = OllamaPaperComparisonProvider.from_environment()
+        pipeline = PaperComparisonPipeline(provider)
+
+        print(f"Generating comparison with model: {provider.model}")
+
+        comparison = pipeline.run(
+            context=context,
+            document_ids=selected_document_ids,
+        )
+
+        report = {
+            "experiment_name": "multi_paper_comparison_scope_v12",
+            "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "collection_name": COLLECTION,
+            "collection_chunk_count": len(all_chunks),
+            "embedding_model": embedding_service.model_name,
+            "provider": "ollama",
+            "model": provider.model,
+            "question": QUESTION,
+            "retrieval_configuration": {
+                "strategy": "dimension_aware_hybrid",
+                "dimensions_per_paper": 7,
+                "top_k_per_dimension": TOP_K_PER_DIMENSION,
+                "unique_candidate_count": len(retrieved_chunks),
+            },
+            "retrieved_passages": retrieval_details,
+            "context": {
+                "max_context_chars": MAX_CONTEXT_CHARS,
+                "evidence_count": len(context.evidence),
+                "character_count": context.context_char_count,
+                "excluded_chunk_ids": context.excluded_chunk_ids,
+            },
+            "comparison": comparison.model_dump(mode="json"),
+            "validation_notes": {
+                "citation_resolution": "completed",
+                "scope_validation": "completed",
+                "retrieval_provenance": "recorded",
+                "semantic_support": "requires manual evidence audit",
+            },
+        }
+
+        REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+        REPORT_PATH.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+        print("\n--- COMPARISON RESULTS ---")
+        print("Observations:", len(comparison.observations))
+        print(
+            "Insufficient-evidence dimensions:",
+            comparison.insufficient_evidence_dimensions,
+        )
+        print(
+            "Incompletely-covered dimensions:",
+            comparison.incompletely_covered_dimensions,
+        )
+
+        print("\nPer-paper evidence coverage:")
+
+        for coverage in comparison.paper_coverage:
+            print(
+                f"  {coverage.document_id}: "
+                f"insufficient={coverage.insufficient_evidence_dimensions}"
+            )
+
+        for index, observation in enumerate(
+            comparison.observations,
+            start=1,
+        ):
+            print(f"\n{index}. {observation.dimension}")
+            print("Scope:", observation.comparison_scope)
+            print("Type:", observation.observation_type)
+            print("Observation:", observation.observation)
+
+            for citation in observation.citations:
+                print(
+                    f"  [{citation.evidence_id}] "
+                    f"{citation.document_name}, "
+                    f"page {citation.page_number}"
+                )
+
+        print("\nReport saved:", REPORT_PATH)
+
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    main()

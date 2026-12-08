@@ -55,9 +55,12 @@ Three retrieval approaches are evaluated using the same dataset:
 
 ## 5. Measured results
 
-**Experiment:** `attention_is_all_you_need_retrieval_v2_comparison`
+**Report file:** `data/evaluation/reports/phase5_retrieval_baseline_20261205.json`
 
-**Run date:** 2026-12-04
+**Run date:** 2026-12-05
+
+The report records the `attention_is_all_you_need_v2` collection, containing 152 chunks at evaluation time. The benchmark target paper contributes 55 chunks.
+
 
 | Metric | Dense | BM25 | Hybrid |
 |---|---:|---:|---:|
@@ -65,19 +68,19 @@ Three retrieval approaches are evaluated using the same dataset:
 | Recall@3 | 0.4733 | 0.4317 | 0.5233 |
 | Recall@5 | 0.5883 | 0.7550 | 0.6717 |
 | MRR | 0.6333 | 0.6567 | 0.6867 |
-| Average latency (ms) | 9.3727 | 0.2057 | 8.3818 |
-| Median latency (ms) | 8.6400 | 0.1741 | 8.3252 |
+| Average latency (ms) | 11.0611 | 0.5607 | 9.4527 |
+| Median latency (ms) | 10.1576 | 0.4841 | 9.5701 |
 
 ### Observations
 
 - Dense retrieval achieved the highest Recall@1.
-- BM25 achieved the highest Recall@5 and lowest query latency.
+- BM25 achieved the highest Recall@5 and lowest average query latency.
 - Hybrid retrieval achieved the highest Recall@3 and MRR.
-- Hybrid retrieval is a promising ranking configuration for this dataset, but it does not outperform the alternatives on every metric.
+- No configuration performed best on every metric. Hybrid retrieval is promising for this dataset, but broader evaluation is needed.
 
-Dense model warm-up: 7334.96 ms (excluded from query latency).
+Dense model warm-up is excluded from reported query latency.
 
-BM25 index construction: 2.69 ms (excluded from query latency).
+BM25 index construction is excluded from reported query latency.
 
 ### Limitations
 
@@ -94,7 +97,7 @@ Do not generalize these preliminary measurements to larger research collections.
 
 From the project root, run:
 
-    PYTHONPATH=src .venv/bin/python scripts/compare_retrieval.py
+    uv run --group dev python scripts/compare_retrieval.py
 
 The script evaluates dense, BM25 and hybrid retrieval and writes the comparison report to:
 

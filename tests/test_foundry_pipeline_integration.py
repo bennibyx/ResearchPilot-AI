@@ -16,8 +16,17 @@ class FakeRetriever:
     def __init__(self, chunks):
         self.chunks = chunks
 
-    def retrieve(self, question, top_k=5):
-        return self.chunks[:top_k]
+    def retrieve(self, question, top_k=5, document_ids=None):
+        chunks = self.chunks
+
+        if document_ids is not None:
+            chunks = [
+                chunk
+                for chunk in chunks
+                if chunk.document_id in document_ids
+            ]
+
+        return chunks[:top_k]
 
 
 class FakeResponses:

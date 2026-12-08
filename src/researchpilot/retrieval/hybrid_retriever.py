@@ -1,5 +1,6 @@
 """Hybrid retrieval combining dense search and BM25 with RRF."""
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from researchpilot.retrieval.bm25 import BM25Retriever
@@ -14,6 +15,7 @@ class DenseRetrieverProtocol(Protocol):
         self,
         question: str,
         top_k: int = 5,
+        document_ids: Sequence[str] | None = None,
     ) -> list[RetrievedChunk]:
         ...
 
@@ -44,8 +46,9 @@ class HybridRetriever:
         self,
         question: str,
         top_k: int = 5,
+        document_ids: Sequence[str] | None = None,
     ) -> list[RetrievedChunk]:
-        """Retrieve candidates from both systems and fuse their rankings."""
+        """Retrieve candidates from both systems within the selected papers."""
         if not isinstance(question, str):
             raise TypeError("Question must be a string")
 
@@ -60,10 +63,12 @@ class HybridRetriever:
         dense_results = self.dense_retriever.retrieve(
             question,
             top_k=candidate_k,
+            document_ids=document_ids,
         )
         bm25_results = self.bm25_retriever.retrieve(
             question,
             top_k=candidate_k,
+            document_ids=document_ids,
         )
 
         return reciprocal_rank_fusion(

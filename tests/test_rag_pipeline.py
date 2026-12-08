@@ -13,11 +13,21 @@ class FakeRetriever:
         self.chunks = chunks
         self.received_question = None
         self.received_top_k = None
+        self.received_document_ids = None
 
-    def retrieve(self, question, top_k=5):
+    def retrieve(self, question, top_k=5, document_ids=None):
         self.received_question = question
         self.received_top_k = top_k
-        return self.chunks
+        self.received_document_ids = document_ids
+
+        if document_ids is None:
+            return self.chunks[:top_k]
+
+        selected_ids = set(document_ids)
+        return [
+            chunk for chunk in self.chunks
+            if chunk.document_id in selected_ids
+        ][:top_k]
 
 
 def make_chunk():
@@ -166,3 +176,38 @@ def test_pipeline_resolves_citations_to_original_source():
     assert citation.section_title == "Introduction"
     assert citation.chunk_id == "chunk-1"
     assert citation.text == "Attention enables contextual information exchange."
+
+
+def test_pipeline_forwards_selected_document_ids():
+    pipeline, retriever = make_pipeline([make_chunk()])
+
+    pipeline.run(
+        "How does attention work?",
+        document_ids=["doc-1"],
+    )
+
+    assert retriever.received_document_ids == ["doc-1"]
+
+
+def test_pipeline_returns_insufficient_evidence_for_empty_selection():
+    pipeline, retriever = make_pipeline([make_chunk()])
+
+    result = pipeline.run(
+        "How does attention work?",
+        document_ids=[],
+    )
+
+    assert retriever.received_document_ids == []
+    assert result.retrieved_chunks == []
+    assert result.context.evidence == []
+    assert result.answer.insufficient_evidence is True
+    assert result.answer.claims == []
+
+
+def test_pipeline_preserves_all_papers_when_selection_is_none():
+    pipeline, retriever = make_pipeline([make_chunk()])
+
+    result = pipeline.run("How does attention work?")
+
+    assert retriever.received_document_ids is None
+    assert len(result.retrieved_chunks) == 1

@@ -75,15 +75,56 @@ class BM25Retriever:
         self,
         question: str,
         top_k: int = 5,
+        document_ids: Sequence[str] | None = None,
     ) -> list[RetrievedChunk]:
-        """Return the highest-scoring passages for a keyword query."""
+        """Return relevant passages, optionally restricted to selected papers."""
         if not isinstance(question, str):
             raise TypeError("Question must be a string")
         if not question.strip():
             raise ValueError("Question cannot be empty")
         if type(top_k) is not int or top_k <= 0:
             raise ValueError("top_k must be a positive integer")
-        if not self.chunks or self._average_length == 0:
+
+        selected_indices = list(range(len(self.chunks)))
+
+        if document_ids is not None:
+            if isinstance(document_ids, (str, bytes)) or not isinstance(
+                document_ids, Sequence
+            ):
+                raise TypeError("document_ids must be a sequence of strings")
+            if not document_ids:
+                return []
+            if any(not isinstance(item, str) for item in document_ids):
+                raise TypeError("Every document ID must be a string")
+            if any(not item.strip() for item in document_ids):
+                raise ValueError("Document IDs cannot be empty")
+            if len(document_ids) != len(set(document_ids)):
+                raise ValueError("Document IDs must be unique")
+
+            selected_ids = set(document_ids)
+            selected_indices = [
+                index
+                for index, chunk in enumerate(self.chunks)
+                if chunk.document_id in selected_ids
+            ]
+
+        if not selected_indices:
+            return []
+
+        selected_frequencies = [
+            self._term_frequencies[index] for index in selected_indices
+        ]
+        selected_lengths = [
+            self._document_lengths[index] for index in selected_indices
+        ]
+
+        document_count = len(selected_indices)
+        document_frequencies: Counter[str] = Counter()
+        for frequencies in selected_frequencies:
+            document_frequencies.update(frequencies.keys())
+
+        average_length = sum(selected_lengths) / document_count
+        if average_length == 0:
             return []
 
         query_terms = self._tokenize(question)
@@ -92,13 +133,11 @@ class BM25Retriever:
 
         scored: list[tuple[float, int, RetrievedChunk]] = []
 
-        for index, (chunk, frequencies, length) in enumerate(
-            zip(
-                self.chunks,
-                self._term_frequencies,
-                self._document_lengths,
-                strict=True,
-            )
+        for index, frequencies, length in zip(
+            selected_indices,
+            selected_frequencies,
+            selected_lengths,
+            strict=True,
         ):
             score = 0.0
 
@@ -107,11 +146,11 @@ class BM25Retriever:
                 if term_frequency == 0:
                     continue
 
-                document_frequency = self._document_frequencies[term]
+                document_frequency = document_frequencies[term]
                 inverse_document_frequency = log(
                     1
                     + (
-                        self._document_count
+                        document_count
                         - document_frequency
                         + 0.5
                     )
@@ -120,7 +159,7 @@ class BM25Retriever:
 
                 length_normalizer = self.k1 * (
                     1 - self.b
-                    + self.b * length / self._average_length
+                    + self.b * length / average_length
                 )
 
                 score += (
@@ -131,9 +170,8 @@ class BM25Retriever:
                 )
 
             if score > 0:
-                scored.append((score, index, chunk))
+                scored.append((score, index, self.chunks[index]))
 
         # Preserve original order when two passages have equal scores.
         scored.sort(key=lambda item: (-item[0], item[1]))
-
         return [chunk for _, _, chunk in scored[:top_k]]

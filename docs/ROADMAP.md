@@ -32,25 +32,25 @@ This roadmap tracks implementation progress. A task is complete only after its i
 - [x] Implement configurable file-size and page-count limits.
 - [x] Add automated PDF reader and model tests (35 passing).
 - [ ] Test additional metadata edge cases.
-- [ ] Detect document sections.
-- [ ] Implement section-aware document representation.
+- [x] Detect document sections (typography/layout-based detection).
+- [x] Implement section-aware document representation.
 - [ ] Evaluate OCR for scanned documents.
 - [ ] Add ingestion integration tests.
 
 ## Phase 3 — Embeddings, retrieval and RAG
 
-- [ ] Define document and chunk identifiers.
-- [ ] Implement configurable chunking.
-- [ ] Define embedding-provider interface.
+- [x] Define document and chunk identifiers.
+- [x] Implement configurable chunking.
+- [x] Define embedding-provider interface.
 - [ ] Evaluate embedding models.
-- [ ] Integrate vector storage.
-- [ ] Implement semantic retrieval.
-- [ ] Preserve evidence references.
-- [ ] Establish retrieval evaluation dataset.
-- [ ] Measure Recall@K and MRR.
-- [ ] Experiment with hybrid retrieval.
+- [x] Integrate vector storage.
+- [x] Implement semantic retrieval.
+- [x] Preserve evidence references.
+- [x] Establish retrieval evaluation dataset.
+- [x] Measure Recall@K and MRR (preliminary single-paper benchmark).
+- [x] Experiment with hybrid retrieval (dense + BM25 + RRF).
 - [ ] Evaluate reranking.
-- [ ] Implement evidence-grounded RAG.
+- [x] Implement evidence-grounded RAG.
 - [ ] Measure citation precision and answer faithfulness.
 
 ## Phase 4 — Agent orchestration and tools
@@ -67,11 +67,11 @@ This roadmap tracks implementation progress. A task is complete only after its i
 ## Phase 5 — Multi-paper research intelligence
 
 - [ ] Implement paper summarization.
-- [ ] Implement multi-paper comparison.
+- [x] Implement multi-paper comparison (prototype; semantic support still needs manual audit).
 - [ ] Extract author-reported limitations.
-- [ ] Compare datasets and methodologies.
-- [ ] Compare reported metrics and baselines.
-- [ ] Preserve evidence for comparison claims.
+- [x] Compare datasets and methodologies (prototype; evidence quality requires further validation).
+- [x] Compare reported metrics and baselines (prototype; evidence quality requires further validation).
+- [x] Preserve evidence for comparison claims (citation resolution implemented; semantic support not yet automated).
 
 ## Phase 6 — Research exploration
 
@@ -115,20 +115,20 @@ This roadmap tracks implementation progress. A task is complete only after its i
 
 ## Current development checkpoint
 
-Current phase: Phase 2 — PDF ingestion and document processing.
+Current phase: Phase 5 — Multi-paper research intelligence prototype.
 
 Verified implementation:
-- Python 3.12 environment and local Git foundation.
-- PDF text extraction and page-number preservation.
-- Basic PDF metadata extraction.
-- Extraction status classification.
-- Pydantic document and page validation.
-- Basic document quality reports.
-- Image detection and suspected scanned-page heuristic.
-- Password-protected PDF rejection.
-- Configurable file-size and page-count limits.
-- 35 passing automated tests.
 
-Current task: Review and update project documentation before the PDF ingestion milestone commit.
+- Python project foundation and PDF ingestion with page-level metadata.
+- Metadata-aware and section-aware chunking.
+- Sentence Transformer embeddings and persistent ChromaDB storage.
+- Dense, BM25 and hybrid retrieval using Reciprocal Rank Fusion.
+- Evidence context assembly and evidence-grounded RAG.
+- Versioned retrieval evaluation with Recall@K, MRR and query latency.
+- Multi-paper comparison prototype with dimension-based retrieval.
+- Structured paper-specific extraction, evidence validation and coverage tracking.
+- Full automated test suite: 389 passed, 5 deprecation warnings (verified December 8, 2026).
 
-Next recommended task: Complete the remaining ingestion review, then design document chunking and retrieval interfaces.
+Current task: Align project documentation, review the complete Git changes and prepare a clean milestone commit.
+
+Next recommended task: Strengthen multi-paper comparison evaluation and evidence-quality measurements.

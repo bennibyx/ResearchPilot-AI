@@ -201,6 +201,29 @@ Local development will be supported before cloud deployment.
 
 This document describes the intended architecture, not a claim that every component already exists.
 
-Currently implemented components include the Python project foundation and initial PDF ingestion functionality. Retrieval, embeddings, agent orchestration, API, frontend and deployment remain future milestones.
+Currently implemented components include:
 
-The ingestion implementation has automated test coverage. A passing test suite does not imply that OCR, section detection or complete protection against malicious PDFs has been implemented.
+- Python project foundation and PDF ingestion with page-level metadata.
+- PDF metadata validation, extraction-quality reporting, image detection and a heuristic for potentially scanned pages.
+- Metadata-aware and section-aware chunking using available PDF typography and layout signals.
+- Sentence Transformer embedding generation behind a provider interface.
+- Persistent ChromaDB vector storage.
+- Dense semantic retrieval, BM25 keyword retrieval and hybrid Reciprocal Rank Fusion.
+- Document-scoped retrieval and evidence context assembly.
+- Evidence-grounded RAG pipelines with local Ollama integration.
+- Retrieval evaluation for Recall@K, MRR and query latency.
+- A multi-paper comparison prototype with dimension-based retrieval, structured extraction, evidence validation and coverage tracking.
+
+The multi-paper comparison is a prototype, not a complete research-intelligence system. Agent orchestration, explicit agent tool execution, FastAPI, Streamlit, SQLite workflow storage and deployment are not yet implemented.
+
+Known limitations include:
+
+- OCR and reliable recovery of scanned-page content are not implemented.
+- Section detection relies on PDF text and layout signals and may be incomplete.
+- Advanced table and figure understanding is not implemented.
+- Retrieval reranking has not yet been evaluated.
+- Citation precision, answer faithfulness and answer completeness have not yet been measured.
+- Prompt-injection safeguards and security testing require further work.
+- The current retrieval benchmark is preliminary and uses one paper and 10 queries.
+
+The automated test suite most recently completed with 389 passing tests and 5 PyMuPDF/SWIG deprecation warnings on December 8, 2026. A passing test suite does not imply that the limitations above have been solved.

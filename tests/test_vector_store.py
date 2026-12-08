@@ -254,3 +254,70 @@ def test_get_all_chunks_restores_section_title(tmp_path):
 
     assert len(retrieved) == 1
     assert retrieved[0].section_title == "1 Introduction"
+
+
+def test_search_filters_to_selected_document(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+
+    first = make_result("Paper Alpha discusses attention mechanisms. " * 5)
+    second = make_result("Paper Beta discusses reinforcement learning. " * 5)
+
+    first_id = store.add_document(first)
+    second_id = store.add_document(second)
+
+    results = store.search(
+        query_embedding=first.chunks[0].embedding,
+        top_k=20,
+        document_ids=[first_id],
+    )
+
+    assert results
+    assert all(chunk.document_id == first_id for chunk in results)
+    assert all(chunk.document_id != second_id for chunk in results)
+
+
+def test_search_supports_multiple_selected_documents(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+
+    first = make_result("Paper Alpha discusses attention mechanisms. " * 5)
+    second = make_result("Paper Beta discusses reinforcement learning. " * 5)
+    third = make_result("Paper Gamma discusses computer vision. " * 5)
+
+    first_id = store.add_document(first)
+    second_id = store.add_document(second)
+    third_id = store.add_document(third)
+
+    results = store.search(
+        query_embedding=first.chunks[0].embedding,
+        top_k=50,
+        document_ids=[first_id, second_id],
+    )
+
+    returned_ids = {chunk.document_id for chunk in results}
+
+    assert returned_ids == {first_id, second_id}
+    assert third_id not in returned_ids
+
+
+def test_search_returns_empty_for_empty_document_selection(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    result = make_result()
+    store.add_document(result)
+
+    assert store.search(
+        query_embedding=result.chunks[0].embedding,
+        document_ids=[],
+    ) == []
+
+
+def test_search_returns_empty_for_unknown_document_id(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    result = make_result()
+    store.add_document(result)
+
+    results = store.search(
+        query_embedding=result.chunks[0].embedding,
+        document_ids=["unknown-document-id"],
+    )
+
+    assert results == []

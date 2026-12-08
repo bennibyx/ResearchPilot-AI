@@ -3,6 +3,8 @@
 import hashlib
 import json
 from math import isfinite
+
+from collections.abc import Sequence
 from pathlib import Path
 
 import chromadb
@@ -180,28 +182,46 @@ class ChromaVectorStore:
         self,
         query_embedding: list[float],
         top_k: int = 5,
+        document_ids: Sequence[str] | None = None,
     ) -> list[RetrievedChunk]:
-        """Find the nearest stored chunks to a query embedding."""
-
+        """Find nearest chunks, optionally restricted to selected documents."""
         if not query_embedding:
             raise ValueError("Query embedding cannot be empty")
-
         if not all(isfinite(value) for value in query_embedding):
             raise ValueError("Query embedding values must all be finite")
-
         if type(top_k) is not int or top_k <= 0:
             raise ValueError("top_k must be a positive integer")
 
-        total_chunks = self.collection.count()
+        where = None
+        if document_ids is not None:
+            if isinstance(document_ids, (str, bytes)) or not isinstance(
+                document_ids, Sequence
+            ):
+                raise TypeError("document_ids must be a sequence of strings")
+            if not document_ids:
+                return []
+            if any(not isinstance(item, str) for item in document_ids):
+                raise TypeError("Every document ID must be a string")
+            if any(not item.strip() for item in document_ids):
+                raise ValueError("Document IDs cannot be empty")
+            if len(document_ids) != len(set(document_ids)):
+                raise ValueError("Document IDs must be unique")
 
+            where = {"document_id": {"$in": list(document_ids)}}
+
+        total_chunks = self.collection.count()
         if total_chunks == 0:
             return []
 
-        response = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=min(top_k, total_chunks),
-            include=["documents", "metadatas", "distances"],
-        )
+        query_arguments = {
+            "query_embeddings": [query_embedding],
+            "n_results": min(top_k, total_chunks),
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if where is not None:
+            query_arguments["where"] = where
+
+        response = self.collection.query(**query_arguments)
 
         ids = response["ids"][0]
         documents = response["documents"][0]
@@ -209,7 +229,6 @@ class ChromaVectorStore:
         distances = response["distances"][0]
 
         results: list[RetrievedChunk] = []
-
         for vector_id, text, metadata, distance in zip(
             ids,
             documents,
@@ -291,3 +310,15 @@ class ChromaVectorStore:
         """Return the number of stored chunks."""
 
         return self.collection.count()
+
+    def close(self) -> None:
+        """Close the ChromaDB client and release its resources."""
+        self.client.close()
+
+    def __enter__(self) -> "ChromaVectorStore":
+        """Support using the vector store as a context manager."""
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        """Close the client when leaving a context manager."""
+        self.close()

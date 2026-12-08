@@ -14,7 +14,7 @@ from researchpilot.evaluation.metrics import (
 class RetrieverProtocol(Protocol):
     """Minimal interface required by the evaluation runner."""
 
-    def retrieve(self, question: str, top_k: int = 5) -> list:
+    def retrieve(self, question: str, top_k: int = 5, document_ids: Sequence[str] | None = None) -> list:
         ...
 
 
@@ -22,12 +22,19 @@ def evaluate_dataset(
     retriever: RetrieverProtocol,
     queries: Sequence[dict],
     top_k: int = 5,
+    document_ids: Sequence[str] | None = None,
 ) -> dict:
     """Evaluate retrieval rankings against manually labelled relevant chunks."""
 
     if type(top_k) is not int or top_k <= 0:
         raise ValueError("top_k must be a positive integer")
 
+    if document_ids is not None and (
+        not document_ids
+        or any(not isinstance(item, str) or not item.strip() for item in document_ids)
+        or len(document_ids) != len(set(document_ids))
+    ):
+        raise ValueError("document_ids must contain unique, non-empty strings")
     if not queries:
         raise ValueError("At least one benchmark query is required")
 
@@ -47,7 +54,12 @@ def evaluate_dataset(
             raise ValueError(f"{query_id} has no relevant chunk IDs")
 
         started = perf_counter()
-        retrieved = retriever.retrieve(question, top_k=top_k)
+        if document_ids is None:
+            retrieved = retriever.retrieve(question, top_k=top_k)
+        else:
+            retrieved = retriever.retrieve(
+                question, top_k=top_k, document_ids=document_ids
+            )
         latency_ms = (perf_counter() - started) * 1000
 
         retrieved_ids = [item.chunk_id for item in retrieved]

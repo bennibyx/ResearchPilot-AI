@@ -4,6 +4,7 @@ from researchpilot.ingestion.models import (
     DocumentMetadata,
     IngestedDocument,
     PageContent,
+    PDFTextSpan,
 )
 from researchpilot.retrieval.chunking import DocumentChunker
 
@@ -243,3 +244,177 @@ def test_heading_changes_section_metadata():
         chunk.section_title == "2 Background"
         for chunk in chunks
     )
+
+
+def create_span(
+    text, *, block_index=0, line_index=0,
+    bold=True, font_size=12.0
+):
+    return PDFTextSpan(
+        text=text,
+        font="Test-Bold" if bold else "Test-Regular",
+        font_size=font_size,
+        font_flags=16 if bold else 0,
+        bbox=(0.0, 0.0, 100.0, 12.0),
+        block_index=block_index,
+        line_index=line_index,
+    )
+
+
+def create_document_with_spans(text, spans):
+    page = PageContent(
+        page_number=1,
+        text=text,
+        character_count=len(text),
+        has_text=bool(text.strip()),
+        text_spans=spans,
+    )
+    return IngestedDocument(
+        file_name="typography-paper.pdf",
+        source_path="/papers/typography-paper.pdf",
+        page_count=1,
+        extracted_page_count=1,
+        extraction_status="extracted",
+        metadata=DocumentMetadata(),
+        pages=[page],
+    )
+
+
+def test_typography_detects_split_numbered_heading_at_exact_offset():
+    text = "1\nIntroduction\nPaper content follows here."
+    spans = [
+        create_span("1", block_index=0, line_index=0),
+        create_span("Introduction", block_index=0, line_index=1),
+        create_span("Paper content follows here.", block_index=1,
+                    bold=False, font_size=10.0),
+    ]
+    assert DocumentChunker._find_section_headings(text, spans) == [
+        (0, "1 Introduction")
+    ]
+
+
+def test_typography_attaches_heading_to_chunk():
+    text = "1\nIntroduction\nPaper content follows here."
+    spans = [
+        create_span("1", block_index=0, line_index=0),
+        create_span("Introduction", block_index=0, line_index=1),
+        create_span("Paper content follows here.", block_index=1,
+                    bold=False, font_size=10.0),
+    ]
+    chunks = DocumentChunker(chunk_size=200).chunk_document(
+        create_document_with_spans(text, spans)
+    )
+    assert len(chunks) == 1
+    assert chunks[0].section_title == "1 Introduction"
+    assert text[chunks[0].start_char:chunks[0].end_char] == chunks[0].text
+
+
+def test_typography_detects_inline_numbered_heading():
+    text = "3.1 Attention Pattern\nDetails about attention."
+    spans = [
+        create_span("3.1 Attention Pattern", block_index=0),
+        create_span("Details about attention.", block_index=1,
+                    bold=False, font_size=10.0),
+    ]
+    assert DocumentChunker._find_section_headings(text, spans) == [
+        (0, "3.1 Attention Pattern")
+    ]
+
+
+def test_typography_normalizes_unicode_ligatures():
+    text = "1 Affinity\nThe model uses attention."
+    spans = [
+        create_span("1 Aﬃnity", block_index=0),
+        create_span("The model uses attention.", block_index=1,
+                    bold=False, font_size=10.0),
+    ]
+    headings = DocumentChunker._find_section_headings(text, spans)
+    assert headings == [(0, "1 Aﬃnity")]
+    assert text[headings[0][0]:].startswith("1 Affinity")
+
+
+def test_typography_ignores_bold_inline_labels_and_unapproved_subheadings():
+    text = (
+        "Encoder:\nThe encoder processes tokens.\n"
+        "Sliding Window\nThe model uses a sliding window."
+    )
+    spans = [
+        create_span("Encoder:", block_index=0),
+        create_span("The encoder processes tokens.", block_index=1,
+                    bold=False, font_size=10.0),
+        create_span("Sliding Window", block_index=2),
+        create_span("The model uses a sliding window.", block_index=3,
+                    bold=False, font_size=10.0),
+    ]
+    assert DocumentChunker._find_section_headings(text, spans) == []
+
+
+def test_typography_uses_forward_cursor_for_repeated_heading_text():
+    text = (
+        "1 Results\nFirst results are reported.\n"
+        "2 Results\nSecond results are reported."
+    )
+    spans = [
+        create_span("1", block_index=0, line_index=0),
+        create_span("Results", block_index=0, line_index=1),
+        create_span("First results are reported.", block_index=1,
+                    bold=False, font_size=10.0),
+        create_span("2", block_index=2, line_index=0),
+        create_span("Results", block_index=2, line_index=1),
+        create_span("Second results are reported.", block_index=3,
+                    bold=False, font_size=10.0),
+    ]
+    headings = DocumentChunker._find_section_headings(text, spans)
+    assert headings == [
+        (0, "1 Results"),
+        (text.index("2 Results"), "2 Results"),
+    ]
+
+
+def test_typography_skips_unmatched_heading():
+    text = "Ordinary paragraph without the extracted heading."
+    spans = [
+        create_span("1 Missing Heading", block_index=0),
+        create_span(text, block_index=1, bold=False, font_size=10.0),
+    ]
+    assert DocumentChunker._find_section_headings(text, spans) == []
+
+
+def test_typography_detects_prominent_standalone_abstract():
+    text = "Abstract\nA short summary of the paper."
+    spans = [
+        create_span("Abstract", block_index=0, font_size=12.0),
+        create_span("A short summary of the paper.", block_index=1,
+                    bold=False, font_size=10.0),
+    ]
+    assert DocumentChunker._find_section_headings(text, spans) == [
+        (0, "Abstract")
+    ]
+
+
+def test_typography_preserves_offsets_after_unicode_normalization():
+    text = "Preface ﬁrst.\n1 Introduction\nEvidence begins."
+    spans = [
+        create_span("Preface ﬁrst.", block_index=0),
+        create_span("1", block_index=1, line_index=0),
+        create_span("Introduction", block_index=1, line_index=1),
+        create_span("Evidence begins.", block_index=2,
+                    bold=False, font_size=10.0),
+    ]
+    headings = DocumentChunker._find_section_headings(text, spans)
+    assert headings == [(14, "1 Introduction")]
+    assert text[headings[0][0]:].startswith("1 Introduction")
+
+
+def test_typography_rejects_numbered_mathematical_expression():
+    text = "3.3 · 1018\\nExperimental results follow."
+    spans = [
+        create_span("3.3 · 1018", block_index=0),
+        create_span(
+            "Experimental results follow.",
+            block_index=1,
+            bold=False,
+            font_size=10.0,
+        ),
+    ]
+    assert DocumentChunker._find_section_headings(text, spans) == []

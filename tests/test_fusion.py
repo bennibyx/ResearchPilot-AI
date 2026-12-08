@@ -4,9 +4,13 @@ from researchpilot.retrieval.fusion import reciprocal_rank_fusion
 from researchpilot.retrieval.vector_store import RetrievedChunk
 
 
-def make_chunk(chunk_id: str, page: int = 1):
+def make_chunk(
+    chunk_id: str,
+    page: int = 1,
+    document_id: str = "test-document",
+):
     return RetrievedChunk(
-        document_id="test-document",
+        document_id=document_id,
         chunk_id=chunk_id,
         document_name="test-paper.pdf",
         page_number=page,
@@ -90,3 +94,13 @@ def test_rrf_rejects_duplicate_ids_inside_one_ranking():
 
     with pytest.raises(ValueError, match="Duplicate chunk ID"):
         reciprocal_rank_fusion([[a, a]])
+
+
+def test_rrf_keeps_same_chunk_id_from_different_documents():
+    chunk_a = make_chunk("page-8:chunk-1", document_id="paper-a")
+    chunk_b = make_chunk("page-8:chunk-1", document_id="paper-b")
+
+    results = reciprocal_rank_fusion([[chunk_a, chunk_b]], top_k=2)
+
+    assert len(results) == 2
+    assert {chunk.document_id for chunk in results} == {"paper-a", "paper-b"}

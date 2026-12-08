@@ -1,10 +1,13 @@
 """Section-aware, traceable chunking for scientific PDF documents."""
 
+from collections import defaultdict
 import re
+import statistics
+import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from researchpilot.ingestion.models import IngestedDocument
+from researchpilot.ingestion.models import IngestedDocument, PDFTextSpan
 
 
 DEFAULT_CHUNK_SIZE = 1000
@@ -83,31 +86,130 @@ class DocumentChunker:
         self.chunk_overlap = chunk_overlap
 
     @staticmethod
-    def _find_section_headings(
+    def _normalize_with_offsets(text: str) -> tuple[str, list[int]]:
+        """Normalize text while retaining offsets into the original string."""
+        normalized = []
+        offsets = []
+
+        for index, character in enumerate(text):
+            value = unicodedata.normalize("NFKC", character).casefold()
+            for item in value:
+                if not item.isspace():
+                    normalized.append(item)
+                    offsets.append(index)
+
+        return "".join(normalized), offsets
+
+    @classmethod
+    def _find_typographic_headings(
+        cls,
         text: str,
+        text_spans: list[PDFTextSpan],
     ) -> list[tuple[int, str]]:
-        """Find conservative heading candidates and their character offsets."""
+        """Find bold, structurally plausible headings in PDF reading order."""
+        grouped = defaultdict(list)
+        for span in text_spans:
+            grouped[(span.block_index, span.line_index)].append(span)
 
-        headings: list[tuple[int, str]] = []
+        entries = []
+        for key in sorted(grouped):
+            spans = grouped[key]
+            line = "".join(span.text for span in spans).strip()
+            if not line:
+                continue
+
+            is_bold = all(bool(span.font_flags & 16) for span in spans)
+            font_size = max(span.font_size for span in spans)
+            entries.append((key, line, is_bold, font_size))
+
+        regular_sizes = [
+            span.font_size
+            for span in text_spans
+            if not (span.font_flags & 16) and span.text.strip()
+        ]
+        body_size = statistics.median(regular_sizes) if regular_sizes else 0.0
+        standalone_min_size = body_size * 1.05
+
+        normalized_source, source_offsets = cls._normalize_with_offsets(text)
+        cursor = 0
+        headings = []
+
+        number_only = re.compile(r"^\s*\d+(?:\.\d+)*\.?\s*$")
+        numbered_line = re.compile(
+            r"^\s*\d+(?:\.\d+)*\.?\s+[^\W\d_][^\n]{0,120}$"
+        )
+
+        index = 0
+        while index < len(entries):
+            key, line, is_bold, font_size = entries[index]
+
+            if not is_bold:
+                index += 1
+                continue
+
+            candidate = None
+            consume_next = False
+
+            if number_only.fullmatch(line):
+                if index + 1 < len(entries):
+                    next_key, next_line, next_bold, _ = entries[index + 1]
+                    if (
+                        next_key[0] == key[0]
+                        and next_bold
+                        and next_line
+                        and not number_only.fullmatch(next_line)
+                    ):
+                        candidate = f"{line.strip()} {next_line.strip()}"
+                        consume_next = True
+            elif numbered_line.fullmatch(line):
+                candidate = line.strip()
+            elif (
+                line.rstrip(":").strip().casefold()
+                in _STANDALONE_HEADINGS
+                and font_size >= standalone_min_size
+            ):
+                candidate = line.strip()
+
+            if candidate:
+                normalized_candidate, _ = cls._normalize_with_offsets(
+                    candidate
+                )
+                position = normalized_source.find(
+                    normalized_candidate,
+                    cursor,
+                )
+
+                if position >= 0:
+                    original_offset = source_offsets[position]
+                    cursor = position + len(normalized_candidate)
+                    headings.append((original_offset, candidate))
+
+            index += 2 if consume_next else 1
+
+        return headings
+
+    @classmethod
+    def _find_section_headings(
+        cls,
+        text: str,
+        text_spans: list[PDFTextSpan] | None = None,
+    ) -> list[tuple[int, str]]:
+        """Find headings using typography when available, otherwise text."""
+        if text_spans:
+            return cls._find_typographic_headings(text, text_spans)
+
+        headings = []
         current_offset = 0
-
         for line in text.splitlines(keepends=True):
             heading = line.strip()
-
             if heading:
                 normalized = heading.rstrip(":").strip().lower()
-
                 is_numbered_heading = bool(
                     _NUMBERED_HEADING.fullmatch(heading)
                 )
-
-                is_standalone_heading = (
-                    normalized in _STANDALONE_HEADINGS
-                )
-
+                is_standalone_heading = normalized in _STANDALONE_HEADINGS
                 if is_numbered_heading or is_standalone_heading:
                     headings.append((current_offset, heading))
-
             current_offset += len(line)
 
         return headings
@@ -140,11 +242,12 @@ class DocumentChunker:
         document_name: str,
         page_number: int,
         initial_section_title: str | None = None,
+        text_spans: list[PDFTextSpan] | None = None,
     ) -> list[TextChunk]:
         """Split a page without crossing detected section boundaries."""
 
         chunks: list[TextChunk] = []
-        headings = self._find_section_headings(text)
+        headings = self._find_section_headings(text, text_spans)
 
         start = 0
         heading_index = 0
@@ -252,11 +355,14 @@ class DocumentChunker:
                 document_name=document.file_name,
                 page_number=page.page_number,
                 initial_section_title=current_section_title,
+                text_spans=page.text_spans,
             )
 
             chunks.extend(page_chunks)
 
-            headings = self._find_section_headings(page.text)
+            headings = self._find_section_headings(
+                page.text, page.text_spans
+            )
 
             if headings:
                 current_section_title = headings[-1][1]

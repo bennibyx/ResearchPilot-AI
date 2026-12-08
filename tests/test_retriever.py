@@ -153,3 +153,102 @@ def test_vector_store_rejects_mixed_embedding_models(tmp_path):
 
     with pytest.raises(ValueError, match="Cannot mix embedding models"):
         store.add_document(different_model_result)
+
+
+def test_retriever_filters_to_selected_document(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+
+    first_result = make_result()
+    second_result = make_result().model_copy(
+        update={"file_name": "another-attention-paper.pdf"}
+    )
+
+    store.add_document(first_result)
+    store.add_document(second_result)
+
+    chunks = store.get_all_chunks()
+    selected_document_id = next(
+        chunk.document_id
+        for chunk in chunks
+        if chunk.document_name == "attention-paper.pdf"
+    )
+
+    retriever = ResearchRetriever(
+        embedding_service=make_embedding_service(),
+        vector_store=store,
+    )
+
+    evidence = retriever.retrieve(
+        "How does self attention work?",
+        top_k=10,
+        document_ids=[selected_document_id],
+    )
+
+    assert evidence
+    assert all(
+        chunk.document_id == selected_document_id
+        for chunk in evidence
+    )
+    assert all(
+        chunk.document_name == "attention-paper.pdf"
+        for chunk in evidence
+    )
+
+
+def test_retriever_returns_empty_for_empty_document_selection(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    store.add_document(make_result())
+
+    retriever = ResearchRetriever(
+        embedding_service=make_embedding_service(),
+        vector_store=store,
+    )
+
+    assert retriever.retrieve(
+        "Explain attention",
+        document_ids=[],
+    ) == []
+
+
+@pytest.mark.parametrize(
+    ("document_ids", "error_type", "message"),
+    [
+        ("paper-1", TypeError, "sequence of strings"),
+        ([123], TypeError, "Every document ID must be a string"),
+        (["  "], ValueError, "Document IDs cannot be empty"),
+        (["paper-1", "paper-1"], ValueError, "must be unique"),
+    ],
+)
+def test_retriever_rejects_invalid_document_selection(
+    tmp_path,
+    document_ids,
+    error_type,
+    message,
+):
+    retriever = ResearchRetriever(
+        embedding_service=make_embedding_service(),
+        vector_store=ChromaVectorStore(tmp_path / "chroma"),
+    )
+
+    with pytest.raises(error_type, match=message):
+        retriever.retrieve(
+            "Explain attention",
+            document_ids=document_ids,
+        )
+
+
+def test_retriever_returns_empty_for_unknown_document_id(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    store.add_document(make_result())
+
+    retriever = ResearchRetriever(
+        embedding_service=make_embedding_service(),
+        vector_store=store,
+    )
+
+    evidence = retriever.retrieve(
+        "Explain attention",
+        document_ids=["unknown-paper-id"],
+    )
+
+    assert evidence == []

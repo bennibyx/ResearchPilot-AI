@@ -3,6 +3,29 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+class PDFTextSpan(BaseModel):
+    """A text span with its original PDF typography and layout identity."""
+
+    text: str = Field(min_length=1)
+    font: str = Field(min_length=1)
+    font_size: float = Field(gt=0)
+    font_flags: int = Field(ge=0)
+    bbox: tuple[float, float, float, float]
+    block_index: int = Field(ge=0)
+    line_index: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_span(self):
+        if not self.text.strip():
+            raise ValueError("PDF text span cannot contain only whitespace")
+
+        x0, y0, x1, y1 = self.bbox
+        if x1 < x0 or y1 < y0:
+            raise ValueError("Invalid PDF text span coordinates")
+
+        return self
+
+
 class PDFTextBlock(BaseModel):
     """A text block extracted from a PDF with its original page coordinates."""
 
@@ -30,6 +53,7 @@ class PageContent(BaseModel):
     has_text: bool
     image_count: int = Field(default=0, ge=0)
     text_blocks: list[PDFTextBlock] = Field(default_factory=list)
+    text_spans: list[PDFTextSpan] = Field(default_factory=list)
 
     @property
     def scan_suspected(self) -> bool:

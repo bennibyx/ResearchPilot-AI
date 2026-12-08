@@ -2,150 +2,196 @@
 
 **Evidence-grounded scientific research intelligence platform.**
 
-ResearchPilot AI aims to help researchers understand, retrieve, compare and investigate scientific literature using traceable evidence from original research papers.
+ResearchPilot AI is an AI engineering project designed to help researchers retrieve, understand, and compare scientific literature using traceable evidence from original research papers.
 
-## Project vision
+The goal is to go beyond basic PDF question answering by combining document processing, hybrid retrieval, evidence-grounded generation, multi-paper analysis, and measurable evaluation.
 
-Go beyond basic PDF question answering through document ingestion, retrieval-augmented generation, controlled AI agent tools, multi-paper analysis and measurable evaluation.
+## Project status
 
-## Planned capabilities
+**Current focus: Phase 5 — Multi-paper research intelligence**
 
-- Scientific PDF ingestion and metadata extraction
-- Page-level evidence preservation
-- Section-aware document chunking
-- Dense semantic retrieval
-- BM25 keyword retrieval
-- Hybrid retrieval using Reciprocal Rank Fusion
-- Evidence-grounded research question answering
-- Multi-paper comparison
-- Author-reported limitation extraction
-- Clearly labelled research hypotheses
-- Experiment and baseline suggestions
-- Reproducibility assessment
-- Agent execution tracing
-- Retrieval and answer evaluation
+| Area | Status |
+|---|---|
+| Python project foundation | Implemented |
+| PDF ingestion and processing | Implemented |
+| Embeddings and vector storage | Implemented |
+| Dense and BM25 retrieval | Implemented |
+| Hybrid retrieval with RRF | Implemented |
+| Evidence-grounded RAG pipeline | Implemented |
+| Retrieval evaluation | Implemented |
+| Multi-paper comparison prototype | Implemented |
+| Research gap exploration | Planned |
+| Experiment planning | Planned |
+| FastAPI and Streamlit application | Planned |
+
+## Implemented capabilities
+
+### Document ingestion
+- PDF text extraction using PyMuPDF.
+- Page-level text and source metadata preservation.
+- PDF metadata extraction and validation.
+- Extraction quality reporting.
+- Detection of embedded images and potentially scanned pages.
+- Password-protected PDF rejection.
+- Configurable file-size and page-count limits.
+
+### Processing and retrieval
+- Metadata-aware and section-aware chunking.
+- Configurable chunk size and overlap.
+- Sentence Transformer embeddings.
+- Persistent ChromaDB vector storage.
+- Dense semantic retrieval.
+- BM25 keyword retrieval.
+- Hybrid retrieval using Reciprocal Rank Fusion (RRF).
+- Document-scoped retrieval and evidence context assembly.
+
+### Research intelligence
+- Evidence-grounded RAG pipeline.
+- Source-aware evidence records.
+- Multi-paper comparison workflow.
+- Dimension-based research information retrieval.
+- Structured extraction of paper-specific information.
+- Evidence validation and coverage tracking.
+- Local Ollama model-provider integration.
+
+Research comparisons distinguish source-supported information from incomplete evidence. Missing evidence should not be presented as an established research finding.
 
 ## Technology stack
 
 | Area | Technology |
 |---|---|
 | Language | Python 3.12 |
+| Dependency management | uv |
 | PDF processing | PyMuPDF |
-| Validation | Pydantic |
-| Embeddings | Sentence Transformers / pluggable provider |
+| Data validation | Pydantic |
+| Embeddings | Sentence Transformers |
 | Vector database | ChromaDB |
-| Metadata database | SQLite (planned integration) |
-| Backend | FastAPI (planned) |
-| Frontend | Streamlit (planned) |
+| Keyword retrieval | BM25 |
+| Model runtime | Ollama |
 | Testing | Pytest |
-| CI | GitHub Actions |
+| Optional model integration | Microsoft Foundry |
 
-Microsoft Foundry is an optional model-provider integration, not a mandatory dependency.
+The model-provider and embedding layers are designed to remain modular.
 
 ## Architecture
 
-1. Document ingestion and processing
-2. Retrieval and evidence management
-3. Model-provider abstraction
-4. Controlled agent orchestration
-5. Research intelligence services
-6. FastAPI application
-7. Streamlit research workspace
-8. Evaluation and observability
+The current processing flow:
 
-See [Architecture](docs/ARCHITECTURE.md).
+1. PDF validation and ingestion.
+2. Text extraction with page metadata.
+3. Metadata-aware chunking.
+4. Embedding generation.
+5. Persistent vector storage.
+6. Dense and keyword retrieval.
+7. Hybrid ranking using RRF.
+8. Evidence context assembly.
+9. Evidence-grounded answer generation.
+10. Structured multi-paper research comparison.
+11. Evaluation and reporting.
 
-## Current development status
-
-**Phase 1 complete. Phase 2 core PDF ingestion complete. Phase 3 retrieval and RAG infrastructure in progress.**
-
-### Implemented
-
-- Python 3.12 project environment and dependency management
-- Modular project structure
-- PDF text extraction with page-number preservation
-- PDF metadata extraction
-- Extraction status classification
-- Pydantic document and page validation
-- Document quality reports and page-level image detection
-- Heuristic identification of potentially scanned pages
-- Password-protected PDF rejection
-- Configurable file-size and page-count limits
-- Structured PDF text-block extraction with coordinates
-- Metadata-aware and section-aware document chunking
-- Embedding service with validation
-- Persistent ChromaDB vector storage
-- Dense semantic retrieval
-- BM25 keyword retrieval
-- Hybrid retrieval using Reciprocal Rank Fusion
-- Retrieval evaluation metrics and benchmark runner
-- Dense, BM25 and hybrid comparison script
-- Versioned single-paper retrieval evaluation dataset
-
-### Latest verification
-
-- Full automated test suite: **158 passed**
-- Non-failing warnings: 5 PyMuPDF/SWIG deprecation warnings
-- Retrieval benchmark: successfully executed on 2026-12-04
-
-The current retrieval benchmark evaluates 10 queries against 55 chunks from one scientific paper. Results are preliminary and should not be generalized to larger collections.
-
-See [Evaluation](docs/EVALUATION.md) for measured metrics, methodology and limitations.
-
-### Not yet implemented
-
-- OCR for scanned documents
-- Advanced table and figure extraction
-- Cross-paper retrieval evaluation
-- Reranking evaluation
-- Evidence-grounded RAG answer generation
-- AI agent orchestration
-- Multi-paper research intelligence
-- Research gap and experiment planning workflows
-- Complete FastAPI and Streamlit integration
-- Citation precision and answer faithfulness evaluation
-
-## Local development
-
-Requirements: Python 3.12+, uv and Git.
-
-Install dependencies and run tests:
-
-    uv sync
-
-    uv run pytest -v
-
-Alternatively, in the configured project environment:
-
-    PYTHONPATH=src .venv/bin/python -m pytest -q
-
-## Research integrity
-
-Distinguish between author-reported findings, inferred observations and proposed hypotheses. Paper-specific factual claims should link to supporting passages and page references.
-
-Never fabricate citations, metrics or experimental results.
+See [Architecture](docs/ARCHITECTURE.md) for the detailed design.
 
 ## Evaluation
 
-Current retrieval metrics:
+### Latest retrieval benchmark
 
-- Recall@K
-- Mean Reciprocal Rank
-- Query latency
+**Experiment:** `phase5_retrieval_baseline_20261205`
 
-Planned answer and operational metrics:
+**Run date:** December 5, 2026
 
-- Citation precision
-- Answer faithfulness
-- Answer completeness
-- End-to-end latency
-- Cost per query
+The preliminary benchmark uses:
+- One target scientific paper: *Attention Is All You Need*.
+- 10 evaluation queries.
+- 28 manually assigned relevant chunk identifiers.
+- 55 chunks belonging to the benchmark paper.
+- Embedding model: `sentence-transformers/all-MiniLM-L6-v2`.
 
-No evaluation scores should be reported unless experiments have actually been run.
+### Measured retrieval results
 
-## Security
+| Metric | Dense | BM25 | Hybrid |
+|---|---:|---:|---:|
+| Recall@1 | 0.2783 | 0.1867 | 0.2117 |
+| Recall@3 | 0.4733 | 0.4317 | 0.5233 |
+| Recall@5 | 0.5883 | 0.7550 | 0.6717 |
+| MRR | 0.6333 | 0.6567 | 0.6867 |
+| Average latency (ms) | 11.0611 | 0.5607 | 9.4527 |
 
-Uploaded research documents are untrusted input. Planned safeguards include input validation, controlled tool interfaces, secret management and prompt-injection protection.
+### Observations
+
+- BM25 achieved the highest Recall@5.
+- Hybrid retrieval achieved the highest Recall@3 and MRR.
+- Dense retrieval did not perform best across all ranking metrics.
+- Hybrid retrieval is promising, but does not outperform every alternative on every metric.
+
+These results are preliminary. They do not establish general retrieval performance across scientific literature.
+
+See [Evaluation](docs/EVALUATION.md) for methodology, limitations, and experiment details.
+
+## Automated testing
+
+<details>
+<summary>Latest verified test result — December 8, 2026</summary>
+
+**389 tests passed**
+
+- Test framework: Pytest
+- Warnings: 5 PyMuPDF/SWIG deprecation warnings
+- Full regression suite completed successfully.
+
+Run the suite locally:
+
+```bash
+uv run --group dev python -m pytest -q
+```
+
+</details>
+
+## Current limitations and planned work
+
+- OCR for scanned documents.
+- Advanced table and figure extraction.
+- Retrieval reranking experiments.
+- Larger multi-paper retrieval benchmarks.
+- Citation precision evaluation.
+- Answer faithfulness and completeness evaluation.
+- Research gap exploration and hypothesis generation.
+- Experiment and baseline planning.
+- Reproducibility assessment.
+- Agent execution tracing and observability.
+- Complete FastAPI backend and Streamlit frontend.
+- Deployment and continuous integration.
+
+## Local development
+
+Requirements:
+- Python 3.12+
+- uv
+- Git
+- Ollama for local model inference workflows.
+
+Install dependencies:
+
+```bash
+uv sync --group dev
+```
+
+Run tests:
+
+```bash
+uv run --group dev python -m pytest -q
+```
+
+Keep API keys and other secrets in environment variables. Never commit `.env` files or credentials.
+
+## Research integrity
+
+ResearchPilot AI follows these principles:
+
+- Link paper-specific factual claims to supporting source passages and page references wherever possible.
+- Distinguish author-reported findings from inferred observations and proposed hypotheses.
+- Mark insufficient evidence rather than inventing answers.
+- Never fabricate citations, evaluation scores, metrics, or experimental findings.
+- Treat uploaded research documents as untrusted input.
 
 ## Documentation
 
@@ -153,5 +199,9 @@ Uploaded research documents are untrusted input. Planned safeguards include inpu
 - [Architecture](docs/ARCHITECTURE.md)
 - [Technical decisions](docs/DECISIONS.md)
 - [Development roadmap](docs/ROADMAP.md)
-- [Evaluation](docs/EVALUATION.md)
+- [Evaluation methodology and results](docs/EVALUATION.md)
 - [Security plan](docs/SECURITY.md)
+
+---
+
+*ResearchPilot AI is an actively developed engineering project. Features and evaluation results are updated as implementation and verification progress.*

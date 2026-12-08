@@ -1,0 +1,650 @@
+"""Tests for the Ollama paper comparison provider."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from researchpilot.rag.context import AssembledContext, EvidenceItem
+from researchpilot.research.models import PaperComparisonDraft
+from researchpilot.research.ollama_provider import (
+    COMPARISON_SYSTEM_INSTRUCTIONS,
+    OllamaPaperComparisonProvider,
+    PaperComparisonLLMResponse,
+    _normalize_dimension_aliases,
+)
+
+
+class FakeCompletions:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+
+        if not self.responses:
+            raise AssertionError("Unexpected extra model request")
+
+        content = self.responses.pop(0)
+
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content)
+                )
+            ]
+        )
+
+
+class FakeClient:
+    def __init__(self, responses):
+        self.completions = FakeCompletions(responses)
+        self.chat = SimpleNamespace(
+            completions=self.completions
+        )
+
+
+def make_context():
+    evidence = [
+        EvidenceItem(
+            evidence_id="E1",
+            document_id="paper-a",
+            chunk_id="chunk-a",
+            document_name="paper-a.pdf",
+            page_number=2,
+            section_title="Methodology",
+            text="Paper A uses an attention mechanism.",
+            start_char=0,
+            end_char=40,
+        ),
+        EvidenceItem(
+            evidence_id="E2",
+            document_id="paper-b",
+            chunk_id="chunk-b",
+            document_name="paper-b.pdf",
+            page_number=4,
+            section_title="Methodology",
+            text="Paper B uses an attention mechanism.",
+            start_char=0,
+            end_char=40,
+        ),
+    ]
+
+    return AssembledContext(
+        question="Compare the methodologies.",
+        evidence=evidence,
+        context_text="[E1] Paper A\n[E2] Paper B",
+        excluded_chunk_ids=[],
+        context_char_count=30,
+    )
+
+
+def make_draft():
+    """Build a valid response in the LLM-facing schema."""
+    return PaperComparisonLLMResponse(
+        observations=[],
+        insufficient_evidence_dimensions=[
+            "research_objective",
+            "methodology",
+            "dataset",
+            "experimental_setup",
+            "evaluation_metric",
+            "results",
+            "limitations",
+        ],
+    )
+
+
+def make_invalid_overlapping_json():
+    return (
+        '{"document_ids":["paper-a","paper-b"],'
+        '"observations":[{'
+        '"dimension":"results",'
+        '"observation":"An unsupported result.",'
+        '"observation_type":"reported_fact",'
+        '"comparison_scope":"single_paper",'
+        '"citations":[{"evidence_id":"E1"}]'
+        '}],'
+        '"insufficient_evidence_dimensions":["results"]}'
+    )
+
+
+def make_client(*responses):
+    return FakeClient(list(responses))
+
+
+def make_provider(client=None):
+    return OllamaPaperComparisonProvider(
+        client=client or make_client(
+            make_draft().model_dump_json(),
+            make_draft().model_dump_json(),
+        ),
+        model="qwen3:1.7b",
+    )
+
+def test_provider_initialization():
+    provider = make_provider()
+    assert provider.model == "qwen3:1.7b"
+
+
+def test_provider_rejects_missing_client():
+    with pytest.raises(ValueError, match="client"):
+        OllamaPaperComparisonProvider(
+            client=None,
+            model="qwen3:1.7b",
+        )
+
+
+def test_provider_rejects_empty_model():
+    with pytest.raises(ValueError, match="model"):
+        OllamaPaperComparisonProvider(
+            client=make_client(make_draft().model_dump_json()),
+            model=" ",
+        )
+
+
+def test_provider_generates_structured_comparison():
+    client = make_client(
+        make_draft().model_dump_json(),
+        make_draft().model_dump_json(),
+    )
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert isinstance(result, PaperComparisonDraft)
+    assert result.document_ids == ["paper-a", "paper-b"]
+    assert set(result.insufficient_evidence_dimensions) == {
+        "research_objective",
+        "methodology",
+        "dataset",
+        "experimental_setup",
+        "evaluation_metric",
+        "results",
+        "limitations",
+    }
+    assert len(client.completions.calls) == 2
+    call = client.completions.calls[0]
+    assert call["model"] == "qwen3:1.7b"
+    assert call["response_format"]["type"] == "json_schema"
+    assert call["response_format"]["json_schema"]["schema"] == (
+        PaperComparisonLLMResponse.model_json_schema()
+    )
+
+def test_provider_rejects_invalid_document_selection():
+    provider = make_provider()
+
+    with pytest.raises(ValueError, match="At least two"):
+        provider.generate(make_context(), ["paper-a"])
+
+
+def test_provider_marks_omitted_dimensions_insufficient():
+    response_a = PaperComparisonLLMResponse(
+        observations=[
+            {
+                "dimension": "methodology",
+                "observation": "Paper A uses an attention mechanism.",
+                "observation_type": "reported_fact",
+                "comparison_scope": "single_paper",
+                "citations": [{"evidence_id": "E1"}],
+            }
+        ],
+        insufficient_evidence_dimensions=[],
+    )
+    response_b = PaperComparisonLLMResponse(
+        observations=[
+            {
+                "dimension": "methodology",
+                "observation": "Paper B uses an attention mechanism.",
+                "observation_type": "reported_fact",
+                "comparison_scope": "single_paper",
+                "citations": [{"evidence_id": "E2"}],
+            }
+        ],
+        insufficient_evidence_dimensions=[],
+    )
+    client = make_client(
+        response_a.model_dump_json(),
+        response_b.model_dump_json(),
+    )
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    methodology = [
+        item for item in result.observations
+        if item.dimension == "methodology"
+    ]
+    assert len(methodology) == 2
+    assert [item.comparison_scope for item in methodology] == [
+        "single_paper",
+        "single_paper",
+    ]
+    assert all(
+        "Side by side:" not in item.observation
+        for item in methodology
+    )
+    assert set(result.insufficient_evidence_dimensions) == {
+        "research_objective",
+        "dataset",
+        "experimental_setup",
+        "evaluation_metric",
+        "results",
+        "limitations",
+    }
+    assert len(client.completions.calls) == 2
+
+def test_provider_rejects_unselected_paper_evidence():
+    provider = make_provider()
+
+    with pytest.raises(ValueError, match="unselected papers"):
+        provider.generate(make_context(), ["paper-a", "paper-c"])
+
+
+def test_provider_rejects_evidence_from_one_paper():
+    context = make_context().model_copy(
+        update={"evidence": [make_context().evidence[0]]}
+    )
+
+    with pytest.raises(ValueError, match="at least two papers"):
+        make_provider().generate(context, ["paper-a", "paper-b"])
+
+
+def test_provider_returns_insufficient_evidence_without_model_call():
+    client = make_client(make_draft().model_dump_json())
+    provider = make_provider(client)
+
+    context = AssembledContext(
+        question="Compare the papers.",
+        evidence=[],
+        context_text="",
+        excluded_chunk_ids=[],
+        context_char_count=0,
+    )
+
+    result = provider.generate(context, ["paper-a", "paper-b"])
+
+    assert result.observations == []
+    assert "results" in result.insufficient_evidence_dimensions
+    assert client.completions.calls == []
+
+
+def test_provider_retries_empty_response_then_rejects_second_empty():
+    client = make_client(None, None)
+    with pytest.raises(
+        ValueError,
+        match="Paper extraction for.*failed after one correction attempt",
+    ):
+        make_provider(client).generate(
+            make_context(),
+            ["paper-a", "paper-b"],
+        )
+
+    assert len(client.completions.calls) == 2
+    assert "previous response failed validation" in (
+        client.completions.calls[1]["messages"][-1]["content"]
+    )
+
+def test_provider_retries_invalid_json_and_accepts_corrected_response():
+    invalid = make_invalid_overlapping_json()
+    valid = make_draft().model_dump_json()
+    client = make_client(invalid, valid, valid)
+
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert isinstance(result, PaperComparisonDraft)
+    assert len(client.completions.calls) == 3
+    correction_messages = client.completions.calls[1]["messages"]
+    assert any(
+        "Validation error:" in str(message.get("content", ""))
+        for message in correction_messages
+    )
+
+    correction_text = "\\n".join(
+        str(message.get("content", ""))
+        for message in correction_messages
+    )
+    assert "IMPORTANT CORRECTION RULES" in correction_text
+    assert "Re-examine the supplied evidence" in correction_text
+    assert "directly supported" in correction_text
+    assert "remove that dimension from insufficient_evidence_dimensions" in (
+        correction_text
+    )
+
+def test_provider_rejects_invalid_response_after_one_retry():
+    invalid = make_invalid_overlapping_json()
+    client = make_client(invalid, invalid)
+
+    with pytest.raises(
+        ValueError,
+        match="after one correction attempt",
+    ):
+        make_provider(client).generate(
+            make_context(),
+            ["paper-a", "paper-b"],
+        )
+
+    assert len(client.completions.calls) == 2
+
+
+def test_comparison_instructions_define_single_paper_extraction_rules():
+    assert "single_paper" in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "ONE research paper" in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "cross_paper" not in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "observations" in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "insufficient_evidence_dimensions" in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "Never use generic scientific assumptions" in (
+        COMPARISON_SYSTEM_INSTRUCTIONS
+    )
+
+@pytest.mark.parametrize(
+    ("model_value", "expected_value"),
+    [
+        ("research_objectives", "research_objective"),
+        ("methodologies", "methodology"),
+        ("datasets", "dataset"),
+        ("experimental_setups", "experimental_setup"),
+        ("evaluation_metrics", "evaluation_metric"),
+    ],
+)
+def test_normalizes_plural_dimension_aliases(
+    model_value,
+    expected_value,
+):
+    payload = {
+        "observations": [{"dimension": model_value}],
+    }
+
+    result = _normalize_dimension_aliases(payload)
+
+    assert result["observations"][0]["dimension"] == expected_value
+
+
+def test_normalizes_insufficient_evidence_dimension_aliases():
+    payload = {
+        "insufficient_evidence_dimensions": [
+            "research_objectives",
+            "methodologies",
+            "datasets",
+            "experimental_setups",
+            "evaluation_metrics",
+        ],
+    }
+
+    result = _normalize_dimension_aliases(payload)
+
+    assert result["insufficient_evidence_dimensions"] == [
+        "research_objective",
+        "methodology",
+        "dataset",
+        "experimental_setup",
+        "evaluation_metric",
+    ]
+
+
+def test_normalization_preserves_valid_singular_dimensions():
+    payload = {
+        "observations": [{"dimension": "methodology"}],
+        "insufficient_evidence_dimensions": ["dataset"],
+    }
+
+    result = _normalize_dimension_aliases(payload)
+
+    assert result == payload
+
+
+def test_unknown_dimension_is_not_silently_normalized():
+    payload = {
+        "observations": [{"dimension": "unknown_dimension"}],
+    }
+
+    result = _normalize_dimension_aliases(payload)
+
+    assert result["observations"][0]["dimension"] == "unknown_dimension"
+
+
+def test_unknown_dimension_is_still_rejected_by_schema():
+    payload = {
+        "document_ids": ["paper-a", "paper-b"],
+        "observations": [
+            {
+                "dimension": "unknown_dimension",
+                "observation": "A test observation.",
+                "observation_type": "reported_fact",
+                "comparison_scope": "single_paper",
+                "citations": [{"evidence_id": "E1"}],
+            }
+        ],
+        "insufficient_evidence_dimensions": [],
+    }
+
+    normalized = _normalize_dimension_aliases(payload)
+
+    with pytest.raises(Exception):
+        PaperComparisonDraft.model_validate(normalized)
+
+
+
+def test_provider_rejects_model_generated_ids_and_uses_trusted_ids():
+    response = make_draft().model_dump()
+    response["document_ids"] = ["incorrect-paper-a", "incorrect-paper-b"]
+
+    import json
+
+    client = make_client(
+        json.dumps(response),
+        make_draft().model_dump_json(),
+        make_draft().model_dump_json(),
+    )
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert result.document_ids == ["paper-a", "paper-b"]
+    assert len(client.completions.calls) == 3
+
+def test_llm_response_schema_does_not_require_document_ids():
+    schema = PaperComparisonLLMResponse.model_json_schema()
+
+    assert "document_ids" not in schema["properties"]
+    assert "document_ids" not in schema.get("required", [])
+    assert set(schema["required"]) == {
+        "observations",
+        "insufficient_evidence_dimensions",
+    }
+
+
+
+def test_llm_response_accepts_empty_comparison():
+    result = PaperComparisonLLMResponse(
+        observations=[],
+        insufficient_evidence_dimensions=[],
+    )
+
+    assert result.observations == []
+    assert result.insufficient_evidence_dimensions == []
+
+
+def test_llm_response_accepts_all_dimensions_as_insufficient():
+    dimensions = [
+        "research_objective",
+        "methodology",
+        "dataset",
+        "experimental_setup",
+        "evaluation_metric",
+        "results",
+        "limitations",
+    ]
+
+    result = PaperComparisonLLMResponse(
+        observations=[],
+        insufficient_evidence_dimensions=dimensions,
+    )
+
+    assert set(result.insufficient_evidence_dimensions) == set(dimensions)
+
+
+def test_llm_response_accepts_partial_dimension_coverage():
+    result = PaperComparisonLLMResponse(
+        observations=[],
+        insufficient_evidence_dimensions=[
+            "research_objective",
+            "methodology",
+            "dataset",
+            "experimental_setup",
+            "evaluation_metric",
+            "results",
+        ],
+    )
+
+    assert "limitations" not in result.insufficient_evidence_dimensions
+
+
+def test_llm_response_accepts_multiple_observations_for_same_dimension():
+    payload = make_draft().model_dump()
+
+    payload["insufficient_evidence_dimensions"].remove("methodology")
+
+    payload["observations"] = [
+        {
+            "dimension": "methodology",
+            "observation": "The first paper-specific methodology fact.",
+            "observation_type": "reported_fact",
+            "comparison_scope": "single_paper",
+            "citations": [{"evidence_id": "E1"}],
+        },
+        {
+            "dimension": "methodology",
+            "observation": "A second distinct methodology fact.",
+            "observation_type": "reported_fact",
+            "comparison_scope": "single_paper",
+            "citations": [{"evidence_id": "E2"}],
+        },
+    ]
+
+    result = PaperComparisonLLMResponse.model_validate(payload)
+
+    observed_dimensions = [
+        item.dimension for item in result.observations
+    ]
+    assert observed_dimensions.count("methodology") == 2
+
+
+def test_provider_retries_incorrect_cross_paper_provenance():
+    required_dimensions = [
+        "research_objective",
+        "methodology",
+        "dataset",
+        "experimental_setup",
+        "evaluation_metric",
+        "results",
+        "limitations",
+    ]
+
+    def response_with_scope(scope, evidence_id, observation):
+        return PaperComparisonLLMResponse(
+            observations=[
+                {
+                    "dimension": "methodology",
+                    "observation": observation,
+                    "observation_type": "reported_fact",
+                    "comparison_scope": scope,
+                    "citations": [{"evidence_id": evidence_id}],
+                }
+            ],
+            insufficient_evidence_dimensions=[
+                dimension
+                for dimension in required_dimensions
+                if dimension != "methodology"
+            ],
+        ).model_dump_json()
+
+    client = make_client(
+        response_with_scope(
+            "cross_paper", "E1",
+            "Paper A uses an attention mechanism.",
+        ),
+        response_with_scope(
+            "single_paper", "E1",
+            "Paper A uses an attention mechanism.",
+        ),
+        response_with_scope(
+            "single_paper", "E2",
+            "Paper B uses an attention mechanism.",
+        ),
+    )
+
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert len(client.completions.calls) == 3
+    methodology = [
+        item for item in result.observations
+        if item.dimension == "methodology"
+    ]
+    assert [item.comparison_scope for item in methodology] == [
+        "single_paper",
+        "single_paper",
+    ]
+    assert all(
+        item.comparison_scope != "cross_paper"
+        for item in methodology
+    )
+    correction = client.completions.calls[1]["messages"][-1]["content"]
+    assert "cross_paper" in correction
+    assert "paper-a" in correction
+    assert "Paper extraction must use single_paper scope" in correction
+
+
+
+def test_global_coverage_requires_evidence_from_every_selected_paper():
+    response_a = PaperComparisonLLMResponse(
+        observations=[
+            {
+                "dimension": "methodology",
+                "observation": "Paper A uses an attention mechanism.",
+                "observation_type": "reported_fact",
+                "comparison_scope": "single_paper",
+                "citations": [{"evidence_id": "E1"}],
+            }
+        ],
+        insufficient_evidence_dimensions=[],
+    )
+    response_b = PaperComparisonLLMResponse(
+        observations=[],
+        insufficient_evidence_dimensions=[
+            "research_objective",
+            "methodology",
+            "dataset",
+            "experimental_setup",
+            "evaluation_metric",
+            "results",
+            "limitations",
+        ],
+    )
+
+    client = make_client(
+        response_a.model_dump_json(),
+        response_b.model_dump_json(),
+    )
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert "methodology" not in result.insufficient_evidence_dimensions
+    assert "methodology" in result.incompletely_covered_dimensions
+    assert "methodology" not in (
+        result.paper_coverage[0].insufficient_evidence_dimensions
+    )
+    assert "methodology" in (
+        result.paper_coverage[1].insufficient_evidence_dimensions
+    )
