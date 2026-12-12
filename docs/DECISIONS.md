@@ -133,3 +133,37 @@ Reasoning:
 - Avoids requiring an Azure subscription for local development.
 - Keeps the project usable with alternative providers.
 - Allows Foundry integration to be demonstrated independently when available.
+
+## ADR-011: Isolate experimental sparse-table detection
+
+**Status:** Accepted
+
+**Context:**
+
+Scientific papers may contain sparse tables in which some rows omit values that are inherited from a reference row. Conventional row and column detection can incorrectly interpret these layouts or merge unrelated content.
+
+During development, integrating an experimental sparse-table detector caused regressions in existing dense-table detection and incorrectly classified aligned prose as a table.
+
+**Decision:**
+
+Keep sparse-table detection isolated from the production detection pipeline until it demonstrates reliable structural recognition.
+
+**Reasoning:**
+
+- Protects existing dense-table detection behaviour.
+- Prevents false-positive table candidates.
+- Allows logical columns and empty cells to be inferred from reference rows.
+- Encourages regression testing before integration.
+
+**Validation required:**
+
+- Correctly identify sparse rows and empty logical columns.
+- Preserve reference-row column alignment.
+- Reject ordinary aligned prose.
+- Avoid merging unrelated sections or content.
+- Pass all existing PDF table detector regression tests.
+- Verify results against representative scientific PDFs.
+
+**Current implementation status:**
+
+Experimental. Sparse-table integration is not yet accepted into the production detection pipeline.
