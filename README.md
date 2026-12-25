@@ -4,11 +4,11 @@
 
 ResearchPilot AI is an AI engineering project designed to help researchers retrieve, understand, and compare scientific literature using traceable evidence from original research papers.
 
-The goal is to go beyond basic PDF question answering by combining document processing, hybrid retrieval, evidence-grounded generation, multi-paper analysis, and measurable evaluation.
+The goal is to go beyond basic PDF question answering by combining document processing, hybrid retrieval, evidence-grounded generation, multi-paper analysis, semantic verification, and measurable evaluation.
 
-## Project status
+## Project Status
 
-**Current focus: Phase 5 — Multi-paper research intelligence**
+**Current focus: Phase 5 — Multi-paper Research Intelligence**
 
 | Area | Status |
 |---|---|
@@ -20,13 +20,16 @@ The goal is to go beyond basic PDF question answering by combining document proc
 | Evidence-grounded RAG pipeline | Implemented |
 | Retrieval evaluation | Implemented |
 | Multi-paper comparison prototype | Implemented |
+| Semantic verification workflow | Implemented |
+| PDF table structure extraction | Under development |
 | Research gap exploration | Planned |
 | Experiment planning | Planned |
 | FastAPI and Streamlit application | Planned |
 
-## Implemented capabilities
+## Implemented Capabilities
 
-### Document ingestion
+### Document Ingestion
+
 - PDF text extraction using PyMuPDF.
 - Page-level text and source metadata preservation.
 - PDF metadata extraction and validation.
@@ -34,8 +37,10 @@ The goal is to go beyond basic PDF question answering by combining document proc
 - Detection of embedded images and potentially scanned pages.
 - Password-protected PDF rejection.
 - Configurable file-size and page-count limits.
+- Text-native PDF layout and table detection under development.
 
-### Processing and retrieval
+### Processing and Retrieval
+
 - Metadata-aware and section-aware chunking.
 - Configurable chunk size and overlap.
 - Sentence Transformer embeddings.
@@ -44,8 +49,10 @@ The goal is to go beyond basic PDF question answering by combining document proc
 - BM25 keyword retrieval.
 - Hybrid retrieval using Reciprocal Rank Fusion (RRF).
 - Document-scoped retrieval and evidence context assembly.
+- Dimension-based research retrieval.
 
-### Research intelligence
+### Research Intelligence
+
 - Evidence-grounded RAG pipeline.
 - Source-aware evidence records.
 - Multi-paper comparison workflow.
@@ -53,10 +60,12 @@ The goal is to go beyond basic PDF question answering by combining document proc
 - Structured extraction of paper-specific information.
 - Evidence validation and coverage tracking.
 - Local Ollama model-provider integration.
+- Semantic verification of research comparison outputs.
+- Structured comparison reporting.
 
 Research comparisons distinguish source-supported information from incomplete evidence. Missing evidence should not be presented as an established research finding.
 
-## Technology stack
+## Technology Stack
 
 | Area | Technology |
 |---|---|
@@ -87,26 +96,28 @@ The current processing flow:
 8. Evidence context assembly.
 9. Evidence-grounded answer generation.
 10. Structured multi-paper research comparison.
-11. Evaluation and reporting.
+11. Semantic verification and evidence validation.
+12. Evaluation and reporting.
 
 See [Architecture](docs/ARCHITECTURE.md) for the detailed design.
 
 ## Evaluation
 
-### Latest retrieval benchmark
+### Latest Retrieval Benchmark
 
 **Experiment:** `phase5_retrieval_baseline_20261205`
 
 **Run date:** December 5, 2026
 
 The preliminary benchmark uses:
+
 - One target scientific paper: *Attention Is All You Need*.
 - 10 evaluation queries.
 - 28 manually assigned relevant chunk identifiers.
 - 55 chunks belonging to the benchmark paper.
 - Embedding model: `sentence-transformers/all-MiniLM-L6-v2`.
 
-### Measured retrieval results
+### Measured Retrieval Results
 
 | Metric | Dense | BM25 | Hybrid |
 |---|---:|---:|---:|
@@ -127,16 +138,23 @@ These results are preliminary. They do not establish general retrieval performan
 
 See [Evaluation](docs/EVALUATION.md) for methodology, limitations, and experiment details.
 
-## Automated testing
+## Automated Testing
+
+**Latest verified full-suite result: December 25, 2026**
 
 <details>
-<summary>Latest verified test result — December 8, 2026</summary>
-
-**389 tests passed**
+<summary>Full test suite — 703 passed</summary>
 
 - Test framework: Pytest
-- Warnings: 5 PyMuPDF/SWIG deprecation warnings
-- Full regression suite completed successfully.
+- Tests collected: 703
+- Tests passed: 703
+- Tests failed: 0
+- Warnings: 5
+- Execution time: 10.19 seconds
+
+The complete available test suite completed successfully.
+
+Five deprecation warnings were reported, involving PyMuPDF/SWIG-related types.
 
 Run the suite locally:
 
@@ -146,10 +164,11 @@ uv run --group dev python -m pytest -q
 
 </details>
 
-## Current limitations and planned work
+## Current Limitations and Planned Work
 
 - OCR for scanned documents.
-- Advanced table and figure extraction.
+- Robust extraction and reconstruction of complex scientific tables.
+- Advanced figure extraction.
 - Retrieval reranking experiments.
 - Larger multi-paper retrieval benchmarks.
 - Citation precision evaluation.
@@ -161,21 +180,22 @@ uv run --group dev python -m pytest -q
 - Complete FastAPI backend and Streamlit frontend.
 - Deployment and continuous integration.
 
-## Local development
+## Local Development
 
-Requirements:
+### Requirements
+
 - Python 3.12+
 - uv
 - Git
 - Ollama for local model inference workflows.
 
-Install dependencies:
+### Installation
 
 ```bash
 uv sync --group dev
 ```
 
-Run tests:
+### Run Tests
 
 ```bash
 uv run --group dev python -m pytest -q
@@ -183,7 +203,7 @@ uv run --group dev python -m pytest -q
 
 Keep API keys and other secrets in environment variables. Never commit `.env` files or credentials.
 
-## Research integrity
+## Research Integrity
 
 ResearchPilot AI follows these principles:
 
