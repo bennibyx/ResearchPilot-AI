@@ -22,6 +22,7 @@ class PaperComparisonPipeline:
         self,
         context: AssembledContext,
         document_ids: list[str],
+        dimension_evidence: dict[str, dict[str, list[str]]] | None = None,
     ) -> PaperComparison:
         """Generate a comparison and resolve its citations."""
         if not isinstance(context, AssembledContext):
@@ -68,7 +69,83 @@ class PaperComparisonPipeline:
                 "Comparison requires evidence from at least two papers"
             )
 
-        draft = self.provider.generate(context, document_ids)
+        if dimension_evidence is None:
+            draft = self.provider.generate(context, document_ids)
+        else:
+            from researchpilot.research.models import (
+                REQUIRED_COMPARISON_DIMENSIONS,
+            )
+
+            if not isinstance(dimension_evidence, dict):
+                raise TypeError("Dimension evidence must be a dictionary")
+
+            if set(dimension_evidence) != selected_ids:
+                raise ValueError(
+                    "Dimension evidence must cover exactly the selected papers"
+                )
+
+            for document_id, dimensions in dimension_evidence.items():
+                if not isinstance(dimensions, dict):
+                    raise TypeError(
+                        "Dimension evidence for each paper must be a dictionary"
+                    )
+
+                unknown_dimensions = (
+                    set(dimensions) - REQUIRED_COMPARISON_DIMENSIONS
+                )
+                if unknown_dimensions:
+                    raise ValueError(
+                        f"Unknown comparison dimensions: {unknown_dimensions}"
+                    )
+
+                for dimension, evidence_ids in dimensions.items():
+                    if not isinstance(evidence_ids, list):
+                        raise TypeError(
+                            "Evidence IDs for each dimension must be a list"
+                        )
+
+                    if any(
+                        not isinstance(evidence_id, str)
+                        or not evidence_id.strip()
+                        for evidence_id in evidence_ids
+                    ):
+                        raise ValueError(
+                            "Evidence IDs must be non-empty strings"
+                        )
+
+                    if len(evidence_ids) != len(set(evidence_ids)):
+                        raise ValueError(
+                            f"Duplicate evidence IDs for {dimension}"
+                        )
+
+                    for evidence_id in evidence_ids:
+                        evidence = evidence_by_id.get(evidence_id)
+                        if evidence is None:
+                            raise ValueError(
+                                f"Dimension guidance references unavailable "
+                                f"evidence: {evidence_id}"
+                            )
+                        if evidence.document_id != document_id:
+                            raise ValueError(
+                                f"Evidence {evidence_id} does not belong to "
+                                f"paper {document_id}"
+                            )
+
+            guided_generate = getattr(
+                self.provider,
+                "generate_with_retrieval_guidance",
+                None,
+            )
+            if not callable(guided_generate):
+                raise TypeError(
+                    "Provider does not support retrieval guidance"
+                )
+
+            draft = guided_generate(
+                context,
+                document_ids,
+                dimension_evidence,
+            )
 
         if not isinstance(draft, PaperComparisonDraft):
             raise TypeError(
@@ -127,4 +204,5 @@ class PaperComparisonPipeline:
                 draft.incompletely_covered_dimensions
             ),
             paper_coverage=draft.paper_coverage,
+            numeric_rejections=draft.numeric_rejections,
         )

@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from researchpilot.rag.context import AssembledContext, EvidenceItem
 from researchpilot.research.models import PaperComparisonDraft
@@ -11,6 +12,7 @@ from researchpilot.research.ollama_provider import (
     OllamaPaperComparisonProvider,
     PaperComparisonLLMResponse,
     _normalize_dimension_aliases,
+    _numeric_tokens,
 )
 
 
@@ -108,6 +110,19 @@ def make_invalid_overlapping_json():
         '"insufficient_evidence_dimensions":["results"]}'
     )
 
+
+
+def make_invalid_numeric_json():
+    return (
+        '{"observations":[{'
+        '"dimension":"dataset",'
+        '"observation":"The datasets include CoNLL-2012 and CoNLL-2013.",'
+        '"observation_type":"reported_fact",'
+        '"comparison_scope":"single_paper",'
+        '"citations":[{"evidence_id":"E1"}]'
+        '}],'
+        '"insufficient_evidence_dimensions":[]}'
+    )
 
 def make_client(*responses):
     return FakeClient(list(responses))
@@ -310,11 +325,233 @@ def test_provider_retries_invalid_json_and_accepts_corrected_response():
         for message in correction_messages
     )
     assert "IMPORTANT CORRECTION RULES" in correction_text
+    assert "Conflicting dimensions: results." in correction_text
     assert "Re-examine the supplied evidence" in correction_text
     assert "directly supported" in correction_text
     assert "remove that dimension from insufficient_evidence_dimensions" in (
         correction_text
     )
+
+
+def test_provider_retries_unsupported_numeric_claim():
+    invalid = make_invalid_numeric_json()
+    valid = make_draft().model_dump_json()
+    client = make_client(invalid, valid, valid)
+
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert isinstance(result, PaperComparisonDraft)
+    assert len(client.completions.calls) == 3
+
+    retry_messages = client.completions.calls[1]["messages"]
+    correction_text = "\\n".join(
+        str(message.get("content", ""))
+        for message in retry_messages
+    )
+
+    assert "2012" in correction_text
+    assert "2013" in correction_text
+    assert "NUMERICAL VALIDATION FAILURE" in correction_text
+    assert "Remove every unsupported numerical value" in correction_text
+    assert "ALL supplied evidence passages" in correction_text
+    assert "directly supports the complete claim" in correction_text
+    assert "passages actually cited" in correction_text
+
+
+def test_provider_retry_can_correct_numeric_evidence_citation():
+    def make_response(evidence_id):
+        return (
+            '{"observations":[{'
+            '"dimension":"dataset",'
+            '"observation":"The experiments use the WMT14 dataset '
+            'with an 80% training split.",'
+            '"observation_type":"reported_fact",'
+            '"comparison_scope":"single_paper",'
+            f'"citations":[{{"evidence_id":"{evidence_id}"}}]'
+            '}],'
+            '"insufficient_evidence_dimensions":[]}'
+        )
+
+    context = AssembledContext(
+        question="Identify the dataset and training split.",
+        evidence=[
+            EvidenceItem(
+                evidence_id="E1",
+                document_id="paper-a",
+                chunk_id="chunk-a",
+                document_name="paper-a.pdf",
+                page_number=2,
+                section_title="Introduction",
+                text="The paper introduces an attention-based architecture.",
+                start_char=0,
+                end_char=60,
+            ),
+            EvidenceItem(
+                evidence_id="E2",
+                document_id="paper-a",
+                chunk_id="chunk-b",
+                document_name="paper-a.pdf",
+                page_number=5,
+                section_title="Experimental Setup",
+                text=(
+                    "The experiments use the WMT14 dataset "
+                    "with an 80% training split."
+                ),
+                start_char=0,
+                end_char=75,
+            ),
+        ],
+        context_text="[E1] Introduction\n[E2] Experimental Setup",
+        excluded_chunk_ids=[],
+        context_char_count=70,
+    )
+
+    client = make_client(
+        make_response("E1"),
+        make_response("E2"),
+    )
+
+    provider = make_provider(client)
+
+    result = provider._extract_one_paper(
+        context,
+        "paper-a",
+        {
+            "E1": "paper-a",
+            "E2": "paper-a",
+        },
+    )
+
+    assert len(client.completions.calls) == 2
+    assert isinstance(result.response, PaperComparisonLLMResponse)
+    assert len(result.response.observations) == 1
+    assert result.response.observations[0].citations[0].evidence_id == "E2"
+    assert result.numeric_rejections == []
+
+    initial_prompt = "\\n".join(
+        str(message.get("content", ""))
+        for message in client.completions.calls[0]["messages"]
+    )
+    assert "WMT14 dataset" in initial_prompt
+    assert "80% training split" in initial_prompt
+
+    retry_prompt = "\\n".join(
+        str(message.get("content", ""))
+        for message in client.completions.calls[1]["messages"]
+    )
+    assert "NUMERICAL VALIDATION FAILURE" in retry_prompt
+    assert "ALL supplied evidence passages" in retry_prompt
+
+
+def test_provider_retains_valid_observations_and_audits_numeric_rejections():
+    def make_response(observations):
+        import json
+
+        return json.dumps({
+            "observations": observations,
+            "insufficient_evidence_dimensions": [],
+        })
+
+    valid_observation = {
+        "dimension": "dataset",
+        "observation": "The experiments use the English dataset.",
+        "observation_type": "reported_fact",
+        "comparison_scope": "single_paper",
+        "citations": [{"evidence_id": "E1"}],
+    }
+
+    invalid_observation = {
+        "dimension": "dataset",
+        "observation": "The experiments use 64 GPUs.",
+        "observation_type": "reported_fact",
+        "comparison_scope": "single_paper",
+        "citations": [{"evidence_id": "E1"}],
+    }
+
+    context = AssembledContext(
+        question="Identify the dataset and experimental setup.",
+        evidence=[
+            EvidenceItem(
+                evidence_id="E1",
+                document_id="paper-a",
+                chunk_id="chunk-a",
+                document_name="paper-a.pdf",
+                page_number=3,
+                section_title="Experimental Setup",
+                text="The experiments use the English dataset.",
+                start_char=0,
+                end_char=42,
+            ),
+        ],
+        context_text="[E1] The experiments use the English dataset.",
+        excluded_chunk_ids=[],
+        context_char_count=45,
+    )
+
+    first_response = make_response([invalid_observation])
+    second_response = make_response([
+        valid_observation,
+        invalid_observation,
+    ])
+
+    client = make_client(first_response, second_response)
+    result = make_provider(client)._extract_one_paper(
+        context,
+        "paper-a",
+        {"E1": "paper-a"},
+    )
+
+    assert len(client.completions.calls) == 2
+
+    # The valid observation is preserved unchanged.
+    assert len(result.response.observations) == 1
+    accepted = result.response.observations[0]
+    assert accepted.observation == valid_observation["observation"]
+    assert accepted.dimension == "dataset"
+
+    # The rejected observation is preserved in the audit diagnostics.
+    assert len(result.numeric_rejections) == 1
+    rejected = result.numeric_rejections[0]
+    assert rejected.document_id == "paper-a"
+    assert rejected.dimension == "dataset"
+    assert rejected.observation == invalid_observation["observation"]
+    assert rejected.evidence_ids == ["E1"]
+    assert rejected.unsupported_numeric_values == ["64"]
+    assert "absent from its cited evidence" in rejected.reason
+
+    # A valid observation remains sufficient for its dimension.
+    assert "dataset" not in result.response.insufficient_evidence_dimensions
+
+
+def test_provider_records_repeated_unsupported_numeric_claim():
+    invalid = make_invalid_numeric_json()
+    valid = make_draft().model_dump_json()
+    client = make_client(invalid, invalid, valid)
+
+    result = make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    assert isinstance(result, PaperComparisonDraft)
+    assert len(client.completions.calls) == 3
+
+    # The unsupported paper-a observation is rejected, not silently accepted.
+    assert not [
+        item for item in result.observations
+        if item.dimension == "dataset"
+        and item.citations[0].evidence_id == "E1"
+    ]
+
+    assert len(result.numeric_rejections) == 1
+    rejection = result.numeric_rejections[0]
+    assert rejection.document_id == "paper-a"
+    assert rejection.dimension == "dataset"
+    assert rejection.unsupported_numeric_values == ["2012", "2013"]
+    assert rejection.evidence_ids == ["E1"]
 
 def test_provider_rejects_invalid_response_after_one_retry():
     invalid = make_invalid_overlapping_json()
@@ -340,6 +577,17 @@ def test_comparison_instructions_define_single_paper_extraction_rules():
     assert "insufficient_evidence_dimensions" in COMPARISON_SYSTEM_INSTRUCTIONS
     assert "Never use generic scientific assumptions" in (
         COMPARISON_SYSTEM_INSTRUCTIONS
+    )
+    assert "counterpart" in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "current paper only" in COMPARISON_SYSTEM_INSTRUCTIONS
+    assert "explicitly acknowledged by the current paper's" in (
+        COMPARISON_SYSTEM_INSTRUCTIONS
+    )
+    normalized_instructions = " ".join(
+        COMPARISON_SYSTEM_INSTRUCTIONS.split()
+    )
+    assert "Missing retrieved information is not an author-reported limitation" in (
+        normalized_instructions
     )
 
 @pytest.mark.parametrize(
@@ -469,6 +717,28 @@ def test_llm_response_accepts_empty_comparison():
 
     assert result.observations == []
     assert result.insufficient_evidence_dimensions == []
+
+
+def test_llm_response_rejects_observed_and_insufficient_dimension():
+    with pytest.raises(
+        ValidationError,
+        match="cannot contain observations",
+    ):
+        PaperComparisonLLMResponse(
+            observations=[
+                {
+                    "dimension": "research_objective",
+                    "observation": "The paper studies long-range context.",
+                    "observation_type": "inferred_observation",
+                    "comparison_scope": "single_paper",
+                    "citations": [{"evidence_id": "E1"}],
+                }
+            ],
+            insufficient_evidence_dimensions=[
+                "research_objective",
+                "methodology",
+            ],
+        )
 
 
 def test_llm_response_accepts_all_dimensions_as_insufficient():
@@ -648,3 +918,108 @@ def test_global_coverage_requires_evidence_from_every_selected_paper():
     assert "methodology" in (
         result.paper_coverage[1].insufficient_evidence_dimensions
     )
+
+
+def test_guided_generation_includes_dimension_evidence_in_each_paper_prompt():
+    client = make_client(
+        make_draft().model_dump_json(),
+        make_draft().model_dump_json(),
+    )
+    provider = make_provider(client)
+
+    guidance = {
+        "paper-a": {
+            "research_objective": ["E1"],
+            "methodology": ["E1"],
+            "dataset": [],
+            "experimental_setup": [],
+            "evaluation_metric": [],
+            "results": [],
+            "limitations": [],
+        },
+        "paper-b": {
+            "research_objective": [],
+            "methodology": ["E2"],
+            "dataset": ["E2"],
+            "experimental_setup": [],
+            "evaluation_metric": [],
+            "results": [],
+            "limitations": [],
+        },
+    }
+
+    provider.generate_with_retrieval_guidance(
+        make_context(),
+        ["paper-a", "paper-b"],
+        guidance,
+    )
+
+    assert len(client.completions.calls) == 2
+
+    prompt_a = client.completions.calls[0]["messages"][-1]["content"]
+    prompt_b = client.completions.calls[1]["messages"][-1]["content"]
+
+    guidance_a = prompt_a.split(
+        "DIMENSION-SPECIFIC RETRIEVAL GUIDANCE:", 1
+    )[1].split("Evidence from this paper only:", 1)[0]
+
+    assert "\nresearch_objective: E1" in guidance_a
+    assert "\nmethodology: E1" in guidance_a
+    assert r"\n" not in guidance_a
+
+    assert "research_objective: E1" in prompt_a
+    assert "methodology: E1" in prompt_a
+    assert "dataset: No selected retrieval matches" in prompt_a
+    assert "research_objective: No selected retrieval matches" in prompt_b
+    assert "methodology: E2" in prompt_b
+    assert "dataset: E2" in prompt_b
+
+    assert "These IDs are retrieval relevance hints, not proof." in prompt_a
+    assert "These IDs are retrieval relevance hints, not proof." in prompt_b
+
+    assert "Paper A uses an attention mechanism." in prompt_a
+    assert "Paper B uses an attention mechanism." not in prompt_a
+    assert "Paper B uses an attention mechanism." in prompt_b
+    assert "Paper A uses an attention mechanism." not in prompt_b
+
+
+def test_provider_retry_does_not_replay_invalid_assistant_response():
+    invalid = make_invalid_overlapping_json()
+    valid = make_draft().model_dump_json()
+
+    client = make_client(invalid, valid, valid)
+
+    make_provider(client).generate(
+        make_context(),
+        ["paper-a", "paper-b"],
+    )
+
+    first_request = client.completions.calls[0]["messages"]
+    retry_request = client.completions.calls[1]["messages"]
+
+    assert retry_request[0] == first_request[0]
+    assert retry_request[1] == first_request[1]
+
+    assert not any(
+        message["role"] == "assistant"
+        and message.get("content") == invalid
+        for message in retry_request
+    )
+
+    correction_text = "\\n".join(
+        message.get("content", "")
+        for message in retry_request
+        if message["role"] == "user"
+    )
+
+    assert "IMPORTANT CORRECTION RULES" in correction_text
+    assert "Valid evidence IDs for this paper: E1" in correction_text
+    assert "Valid evidence IDs for this paper: E2" not in correction_text
+
+
+def test_numeric_tokens_excludes_bleu_metric_identifier():
+    assert _numeric_tokens("BLEU-4 and perplexity") == set()
+
+
+def test_numeric_tokens_preserves_actual_numeric_claims():
+    assert _numeric_tokens("15% improvement across 150,000 examples on 8 GPUs") == {"15%", "150000", "8"}

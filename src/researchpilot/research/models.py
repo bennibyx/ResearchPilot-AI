@@ -57,6 +57,34 @@ class PaperEvidenceCoverage(BaseModel):
         return self
 
 
+
+class NumericObservationRejection(BaseModel):
+    """Audit record for an observation rejected by numeric validation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    document_id: str = Field(min_length=1)
+    dimension: ComparisonDimension
+    observation: str = Field(min_length=1)
+    evidence_ids: list[str] = Field(min_length=1)
+    unsupported_numeric_values: list[str] = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_rejection(self):
+        if not self.document_id.strip():
+            raise ValueError("Rejection document ID cannot be empty")
+        if not self.observation.strip():
+            raise ValueError("Rejected observation cannot be empty")
+        if len(self.evidence_ids) != len(set(self.evidence_ids)):
+            raise ValueError("Rejection evidence IDs must be unique")
+        if len(self.unsupported_numeric_values) != len(
+            set(self.unsupported_numeric_values)
+        ):
+            raise ValueError("Unsupported numeric values must be unique")
+        return self
+
+
 def _validate_document_ids(document_ids: list[str]) -> None:
     if any(not document_id.strip() for document_id in document_ids):
         raise ValueError("Document IDs cannot be empty")
@@ -136,6 +164,9 @@ class PaperComparison(BaseModel):
         default_factory=list
     )
     paper_coverage: list[PaperEvidenceCoverage] = Field(default_factory=list)
+    numeric_rejections: list[NumericObservationRejection] = Field(
+        default_factory=list
+    )
 
     @model_validator(mode="after")
     def validate_comparison(self):
@@ -262,6 +293,9 @@ class PaperComparisonDraft(BaseModel):
         default_factory=list
     )
     paper_coverage: list[PaperEvidenceCoverage] = Field(default_factory=list)
+    numeric_rejections: list[NumericObservationRejection] = Field(
+        default_factory=list
+    )
 
     @model_validator(mode="after")
     def validate_draft(self):

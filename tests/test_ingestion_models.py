@@ -5,6 +5,9 @@ from researchpilot.ingestion.models import (
     DocumentMetadata,
     IngestedDocument,
     PageContent,
+    PDFTableCell,
+    PDFTableRow,
+    PDFTableStructure,
 )
 
 
@@ -212,3 +215,88 @@ def test_quality_report_detects_no_extractable_text():
     assert report.pages_with_text == 0
     assert report.text_coverage_ratio == 0.0
     assert any("OCR may be needed" in warning for warning in report.warnings)
+
+def make_table():
+    return PDFTableStructure(
+        page_number=1,
+        bbox=(0, 0, 100, 100),
+        row_count=1,
+        column_count=2,
+        block_indices=[0],
+        confidence=0.95,
+        reasons=["Aligned text rows"],
+        rows=[
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(
+                        text="Method",
+                        bbox=(0, 10, 40, 20),
+                        column_index=0,
+                    ),
+                    PDFTableCell(
+                        text="Accuracy",
+                        bbox=(50, 10, 100, 20),
+                        column_index=1,
+                    ),
+                ],
+                center_y=15,
+            )
+        ],
+        column_anchors=[20, 75],
+        section_labels=[(0, "A")],
+    )
+
+
+def test_pdf_table_structure_accepts_valid_data():
+    table = make_table()
+
+    assert table.page_number == 1
+    assert table.row_count == 1
+    assert table.column_count == 2
+    assert table.rows[0].cells[0].text == "Method"
+
+
+def test_pdf_table_cell_rejects_invalid_bbox():
+    with pytest.raises(ValidationError):
+        PDFTableCell(
+            text="Method",
+            bbox=(10, 10, 5, 20),
+            column_index=0,
+        )
+
+
+def test_pdf_table_cell_rejects_whitespace_text():
+    with pytest.raises(ValidationError):
+        PDFTableCell(
+            text="   ",
+            bbox=(0, 0, 10, 10),
+            column_index=0,
+        )
+
+
+def test_pdf_table_structure_rejects_out_of_range_column_index():
+    with pytest.raises(ValidationError, match="column index"):
+        table = make_table()
+        table.rows[0].cells[0].column_index = 2
+        PDFTableStructure.model_validate(table.model_dump())
+
+
+def test_pdf_table_structure_rejects_wrong_row_count():
+    with pytest.raises(ValidationError, match="row_count"):
+        table = make_table()
+        table.row_count = 2
+        PDFTableStructure.model_validate(table.model_dump())
+
+
+def test_pdf_table_structure_rejects_wrong_column_count():
+    with pytest.raises(ValidationError, match="column_count"):
+        table = make_table()
+        table.column_count = 3
+        PDFTableStructure.model_validate(table.model_dump())
+
+
+def test_pdf_table_structure_rejects_invalid_section_label_row():
+    with pytest.raises(ValidationError, match="Section label row index"):
+        table = make_table()
+        table.section_labels = [(5, "Invalid")]
+        PDFTableStructure.model_validate(table.model_dump())

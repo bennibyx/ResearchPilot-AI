@@ -1,3 +1,4 @@
+from math import isfinite
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -46,6 +47,154 @@ class PDFTextBlock(BaseModel):
         return self
 
 
+def _validate_pdf_bbox(bbox: tuple[float, float, float, float]) -> None:
+    """Validate finite, ordered PDF coordinates."""
+    if not all(isfinite(value) for value in bbox):
+        raise ValueError("PDF bounding box coordinates must be finite")
+
+    x0, y0, x1, y1 = bbox
+
+    if x1 < x0 or y1 < y0:
+        raise ValueError("Invalid PDF bounding box coordinates")
+
+
+class PDFCaption(BaseModel):
+    """A figure or table caption with its original PDF location."""
+
+    text: str = Field(min_length=1)
+    bbox: tuple[float, float, float, float]
+    block_index: int = Field(ge=0)
+    caption_type: Literal["figure", "table"]
+    caption_number: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_caption(self):
+        if not self.text.strip():
+            raise ValueError("PDF caption cannot contain only whitespace")
+
+        _validate_pdf_bbox(self.bbox)
+        return self
+
+
+class PDFVisualRegion(BaseModel):
+    """A spatially clustered visual region on a PDF page."""
+
+    page_number: int = Field(ge=1)
+    bbox: tuple[float, float, float, float]
+    region_type: Literal["figure", "table", "unknown"]
+    caption: PDFCaption | None = None
+    associated_block_indices: list[int] = Field(default_factory=list)
+    drawing_count: int = Field(default=0, ge=0)
+    image_count: int = Field(default=0, ge=0)
+    classification_reasons: list[str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_region(self):
+        _validate_pdf_bbox(self.bbox)
+
+        if any(index < 0 for index in self.associated_block_indices):
+            raise ValueError("Associated block indices cannot be negative")
+
+        if len(set(self.associated_block_indices)) != len(
+            self.associated_block_indices
+        ):
+            raise ValueError("Associated block indices must be unique")
+
+        if any(not reason.strip() for reason in self.classification_reasons):
+            raise ValueError("Classification reasons cannot be empty")
+
+        if (
+            self.caption is not None
+            and self.region_type != "unknown"
+            and self.caption.caption_type != self.region_type
+        ):
+            raise ValueError("Caption type must match the visual region type")
+
+        return self
+
+
+class PDFTableCell(BaseModel):
+    """A reconstructed table cell with its logical column position."""
+
+    text: str = Field(min_length=1)
+    bbox: tuple[float, float, float, float]
+    column_index: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_cell(self):
+        if not self.text.strip():
+            raise ValueError("Table cell text cannot contain only whitespace")
+        _validate_pdf_bbox(self.bbox)
+        return self
+
+
+class PDFTableRow(BaseModel):
+    """A reconstructed table row containing visually ordered cells."""
+
+    cells: list[PDFTableCell] = Field(min_length=1)
+    center_y: float
+
+    @model_validator(mode="after")
+    def validate_row(self):
+        if not isfinite(self.center_y):
+            raise ValueError("Table row center must be finite")
+        return self
+
+
+class PDFTableStructure(BaseModel):
+    """A table candidate with reconstructed rows and logical column mappings."""
+
+    page_number: int = Field(ge=1)
+    bbox: tuple[float, float, float, float]
+    row_count: int = Field(ge=1)
+    column_count: int = Field(ge=1)
+    block_indices: list[int] = Field(default_factory=list)
+    confidence: float = Field(ge=0, le=1)
+    reasons: list[str] = Field(min_length=1)
+    rows: list[PDFTableRow] = Field(min_length=1)
+    header_rows: list[PDFTableRow] = Field(default_factory=list)
+    column_anchors: list[float] = Field(min_length=1)
+    section_labels: list[tuple[int, str]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_table(self):
+        _validate_pdf_bbox(self.bbox)
+
+        if self.row_count != len(self.rows):
+            raise ValueError("row_count must match reconstructed rows")
+
+        if self.column_count != len(self.column_anchors):
+            raise ValueError("column_count must match column anchors")
+
+        if any(not isfinite(anchor) for anchor in self.column_anchors):
+            raise ValueError("Column anchors must be finite")
+
+        if any(index < 0 for index in self.block_indices):
+            raise ValueError("Block indices cannot be negative")
+
+        if len(set(self.block_indices)) != len(self.block_indices):
+            raise ValueError("Block indices must be unique")
+
+        if any(not reason.strip() for reason in self.reasons):
+            raise ValueError("Table detection reasons cannot be empty")
+
+        for row in (*self.rows, *self.header_rows):
+            for cell in row.cells:
+                if (
+                    cell.column_index is not None
+                    and cell.column_index >= self.column_count
+                ):
+                    raise ValueError("Cell column index exceeds table columns")
+
+        for row_index, label in self.section_labels:
+            if not 0 <= row_index < self.row_count:
+                raise ValueError("Section label row index is out of range")
+            if not label.strip():
+                raise ValueError("Section labels cannot be empty")
+
+        return self
+
+
 class PageContent(BaseModel):
     page_number: int = Field(ge=1)
     text: str
@@ -54,6 +203,8 @@ class PageContent(BaseModel):
     image_count: int = Field(default=0, ge=0)
     text_blocks: list[PDFTextBlock] = Field(default_factory=list)
     text_spans: list[PDFTextSpan] = Field(default_factory=list)
+
+    tables: list[PDFTableStructure] = Field(default_factory=list)
 
     @property
     def scan_suspected(self) -> bool:

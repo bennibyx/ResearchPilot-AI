@@ -12,7 +12,7 @@ from researchpilot.retrieval.vector_store import RetrievedChunk
 DOCUMENT_IDS = ["paper-a", "paper-b"]
 
 
-def make_chunk(document_id, chunk_id):
+def make_chunk(document_id, chunk_id, section_title=None):
     return RetrievedChunk(
         document_id=document_id,
         chunk_id=chunk_id,
@@ -23,6 +23,7 @@ def make_chunk(document_id, chunk_id):
         start_char=0,
         end_char=len(f"Evidence passage {chunk_id}"),
         embedding_model="test-model",
+        section_title=section_title,
     )
 
 
@@ -72,7 +73,7 @@ def test_passes_configured_top_k_to_hybrid_retriever():
 
     retriever.retrieve(DOCUMENT_IDS)
 
-    assert all(call["top_k"] == 4 for call in fake.calls)
+    assert all(call["top_k"] == 12 for call in fake.calls)
 
 
 def test_retrieves_only_within_requested_paper_scope():
@@ -224,3 +225,119 @@ def test_chunks_property_returns_candidate_chunks():
     assert result.chunks == [
         candidate.chunk for candidate in result.candidates
     ]
+
+
+def test_excludes_related_work_and_acknowledgements():
+    fake = FakeHybridRetriever(
+        lambda question, ids: [
+            make_chunk(ids[0], "related", "Related Work"),
+            make_chunk(ids[0], "ack", "Acknowledgements"),
+            make_chunk(ids[0], "method", "Methodology"),
+        ]
+    )
+
+    retriever = DimensionAwareEvidenceRetriever(fake)
+    result = retriever.retrieve(DOCUMENT_IDS)
+
+    assert all(
+        candidate.chunk.section_title
+        not in {"Related Work", "Acknowledgements"}
+        for candidate in result.candidates
+    )
+
+
+def test_retains_appendix_and_missing_section_metadata():
+    fake = FakeHybridRetriever(
+        lambda question, ids: [
+            make_chunk(ids[0], "appendix", "Appendix D"),
+            make_chunk(ids[0], "unknown", None),
+        ]
+    )
+
+    retriever = DimensionAwareEvidenceRetriever(fake)
+    result = retriever.retrieve(DOCUMENT_IDS)
+
+    chunk_ids = {candidate.chunk.chunk_id for candidate in result.candidates}
+
+    assert "appendix" in chunk_ids
+    assert "unknown" in chunk_ids
+
+
+def test_filters_before_selecting_top_k_and_preserves_original_rank():
+    fake = FakeHybridRetriever(
+        lambda question, ids: [
+            make_chunk(ids[0], "related", "Related Work"),
+            make_chunk(ids[0], "method-2", "Methodology"),
+            make_chunk(ids[0], "method-3", "Experiments"),
+            make_chunk(ids[0], "method-4", "Appendix A"),
+        ]
+    )
+
+    retriever = DimensionAwareEvidenceRetriever(fake)
+    result = retriever.retrieve(DOCUMENT_IDS)
+
+    candidates = [
+        candidate for candidate in result.candidates
+        if candidate.chunk.document_id == DOCUMENT_IDS[0]
+    ]
+
+    assert len(candidates) == 3
+
+    for candidate in candidates:
+        assert all(match.rank in {2, 3, 4} for match in candidate.matches)
+
+
+def test_requests_expanded_candidate_pool():
+    fake = FakeHybridRetriever()
+    retriever = DimensionAwareEvidenceRetriever(fake)
+    retriever.retrieve(DOCUMENT_IDS)
+
+    assert all(call["top_k"] == 9 for call in fake.calls)
+
+
+def test_dimension_retriever_expands_pool_when_section_filter_underfills():
+    class ExpandingFakeRetriever:
+        def __init__(self):
+            self.calls = []
+
+        def retrieve(self, question, top_k=5, document_ids=None):
+            self.calls.append(top_k)
+            paper_id = document_ids[0]
+            if top_k == 9:
+                return [
+                    make_chunk(paper_id, f"{paper_id}-related-{i}", "Related Work")
+                    for i in range(7)
+                ] + [
+                    make_chunk(paper_id, f"{paper_id}-eligible-{i}", "Methodology")
+                    for i in range(2)
+                ]
+            return [
+                make_chunk(paper_id, f"{paper_id}-related-{i}", "Related Work")
+                for i in range(7)
+            ] + [
+                make_chunk(paper_id, f"{paper_id}-eligible-{i}", "Methodology")
+                for i in range(3)
+            ]
+
+    fake = ExpandingFakeRetriever()
+    retriever = DimensionAwareEvidenceRetriever(fake)
+    result = retriever.retrieve(DOCUMENT_IDS)
+
+    assert fake.calls[:2] == [9, 18]
+    assert all(
+        len([
+            candidate for candidate in result.candidates
+            if candidate.chunk.document_id == document_id
+            and any(match.dimension == "research_objective" for match in candidate.matches)
+        ]) >= 3
+        for document_id in DOCUMENT_IDS
+    )
+
+
+def test_dimension_retriever_rejects_invalid_max_candidate_multiplier():
+    with pytest.raises(ValueError, match="max_candidate_multiplier"):
+        DimensionAwareEvidenceRetriever(
+            FakeHybridRetriever(),
+            candidate_multiplier=4,
+            max_candidate_multiplier=3,
+        )

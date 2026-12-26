@@ -6,6 +6,7 @@ from math import isfinite
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Literal
 
 import chromadb
 from pydantic import BaseModel, ConfigDict, Field
@@ -38,6 +39,12 @@ class RetrievedChunk(BaseModel):
 
     section_title: str | None = None
 
+    content_type: Literal["text", "table"] = "text"
+    table_id: str | None = None
+    table_row_start: int | None = Field(default=None, ge=0)
+    table_row_end: int | None = Field(default=None, ge=1)
+    table_column_count: int | None = Field(default=None, ge=1)
+
 
 class ChromaVectorStore:
     """Store and retrieve embedded research-paper chunks."""
@@ -46,6 +53,7 @@ class ChromaVectorStore:
         self,
         persist_directory: str | Path = DEFAULT_PERSIST_DIRECTORY,
         collection_name: str = DEFAULT_COLLECTION_NAME,
+        create_collection: bool = False,
     ) -> None:
         if not collection_name.strip():
             raise ValueError("Collection name cannot be empty")
@@ -57,10 +65,20 @@ class ChromaVectorStore:
             path=str(self.persist_directory)
         )
 
-        self.collection = self.client.get_or_create_collection(
-            name=collection_name,
-            metadata={"hnsw:space": "cosine"},
-        )
+        try:
+            if create_collection:
+                self.collection = self.client.create_collection(
+                    name=collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+            else:
+                self.collection = self.client.get_or_create_collection(
+                    name=collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+        except Exception:
+            self.client.close()
+            raise
 
     @staticmethod
     def create_document_id(
@@ -74,6 +92,10 @@ class ChromaVectorStore:
                 {
                     "page_number": page.page_number,
                     "text": page.text,
+                    "tables": [
+                        table.model_dump(mode="json")
+                        for table in page.tables
+                    ],
                 }
                 for page in result.document.pages
             ],
@@ -150,7 +172,14 @@ class ChromaVectorStore:
                 "start_char": chunk.start_char,
                 "end_char": chunk.end_char,
                 "embedding_model": result.embedding_model,
+                "content_type": chunk.content_type,
             }
+
+            if chunk.content_type == "table":
+                metadata["table_id"] = chunk.table_id
+                metadata["table_row_start"] = chunk.table_row_start
+                metadata["table_row_end"] = chunk.table_row_end
+                metadata["table_column_count"] = chunk.table_column_count
 
             if chunk.section_title:
                 metadata["section_title"] = chunk.section_title
@@ -254,6 +283,11 @@ class ChromaVectorStore:
                     title=metadata.get("title"),
                     author=metadata.get("author"),
                     section_title=metadata.get("section_title"),
+                    content_type=metadata.get("content_type", "text"),
+                    table_id=metadata.get("table_id"),
+                    table_row_start=metadata.get("table_row_start"),
+                    table_row_end=metadata.get("table_row_end"),
+                    table_column_count=metadata.get("table_column_count"),
                 )
             )
 
@@ -291,6 +325,11 @@ class ChromaVectorStore:
                     title=metadata.get("title"),
                     author=metadata.get("author"),
                     section_title=metadata.get("section_title"),
+                    content_type=metadata.get("content_type", "text"),
+                    table_id=metadata.get("table_id"),
+                    table_row_start=metadata.get("table_row_start"),
+                    table_row_end=metadata.get("table_row_end"),
+                    table_column_count=metadata.get("table_column_count"),
                 )
             )
 

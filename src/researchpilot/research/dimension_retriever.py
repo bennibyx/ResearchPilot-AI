@@ -7,6 +7,9 @@ from typing import Protocol
 from researchpilot.research.models import ComparisonDimension
 from researchpilot.research.retrieval_plan import build_dimension_queries
 from researchpilot.retrieval.vector_store import RetrievedChunk
+from researchpilot.retrieval.section_metadata import (
+    is_excluded_dimension_section,
+)
 
 
 class HybridRetrieverProtocol(Protocol):
@@ -48,7 +51,6 @@ class DimensionAwareRetrievalResult:
     @property
     def chunks(self) -> list[RetrievedChunk]:
         """Return candidates in their intended context-selection order."""
-
         return [candidate.chunk for candidate in self.candidates]
 
 
@@ -60,14 +62,37 @@ class DimensionAwareEvidenceRetriever:
         hybrid_retriever: HybridRetrieverProtocol,
         *,
         top_k_per_dimension: int = 3,
+        candidate_multiplier: int = 3,
+        max_candidate_multiplier: int = 6,
     ) -> None:
         if type(top_k_per_dimension) is not int or top_k_per_dimension <= 0:
             raise ValueError(
                 "top_k_per_dimension must be a positive integer"
             )
 
+        if type(candidate_multiplier) is not int or candidate_multiplier <= 0:
+            raise ValueError(
+                "candidate_multiplier must be a positive integer"
+            )
+
+        if (
+            type(max_candidate_multiplier) is not int
+            or max_candidate_multiplier < candidate_multiplier
+        ):
+            raise ValueError(
+                "max_candidate_multiplier must be an integer greater than "
+                "or equal to candidate_multiplier"
+            )
+
         self.hybrid_retriever = hybrid_retriever
         self.top_k_per_dimension = top_k_per_dimension
+        self.candidate_multiplier = candidate_multiplier
+        self.max_candidate_multiplier = max_candidate_multiplier
+
+    @staticmethod
+    def _is_eligible_section(chunk: RetrievedChunk) -> bool:
+        """Exclude sections unsuitable for paper-specific evidence."""
+        return not is_excluded_dimension_section(chunk.section_title)
 
     @staticmethod
     def _validate_document_ids(
@@ -97,7 +122,6 @@ class DimensionAwareEvidenceRetriever:
         document_ids: Sequence[str],
     ) -> DimensionAwareRetrievalResult:
         """Retrieve dimension-specific candidates from each selected paper."""
-
         selected_ids = self._validate_document_ids(document_ids)
         dimension_queries = build_dimension_queries()
 
@@ -111,6 +135,10 @@ class DimensionAwareEvidenceRetriever:
             dict[ComparisonDimension, list[tuple[str, str]]],
         ] = {}
 
+        candidate_pool_size = (
+            self.top_k_per_dimension * self.candidate_multiplier
+        )
+
         for document_id in selected_ids:
             dimension_orders: dict[
                 ComparisonDimension,
@@ -118,14 +146,43 @@ class DimensionAwareEvidenceRetriever:
             ] = {}
 
             for dimension_query in dimension_queries:
-                results = self.hybrid_retriever.retrieve(
-                    dimension_query.query,
-                    top_k=self.top_k_per_dimension,
-                    document_ids=[document_id],
+                requested_count = candidate_pool_size
+                max_candidate_count = (
+                    self.top_k_per_dimension * self.max_candidate_multiplier
                 )
+
+                while True:
+                    results = self.hybrid_retriever.retrieve(
+                        dimension_query.query,
+                        top_k=requested_count,
+                        document_ids=[document_id],
+                    )
+
+                    eligible_count = sum(
+                        1 for chunk in results
+                        if isinstance(chunk, RetrievedChunk)
+                        and chunk.document_id == document_id
+                        and self._is_eligible_section(chunk)
+                    )
+
+                    # A short result list means the retriever has exhausted
+                    # its available candidates for this query.
+                    exhausted = len(results) < requested_count
+                    if (
+                        eligible_count >= self.top_k_per_dimension
+                        or exhausted
+                        or requested_count >= max_candidate_count
+                    ):
+                        break
+
+                    requested_count = min(
+                        requested_count * 2,
+                        max_candidate_count,
+                    )
 
                 seen_in_query: set[tuple[str, str]] = set()
                 ordered_identities: list[tuple[str, str]] = []
+                selected_eligible_count = 0
 
                 for rank, chunk in enumerate(results, start=1):
                     if not isinstance(chunk, RetrievedChunk):
@@ -148,6 +205,14 @@ class DimensionAwareEvidenceRetriever:
                         )
 
                     seen_in_query.add(identity)
+
+                    if not self._is_eligible_section(chunk):
+                        continue
+
+                    if selected_eligible_count >= self.top_k_per_dimension:
+                        continue
+
+                    selected_eligible_count += 1
                     ordered_identities.append(identity)
 
                     candidate = candidates_by_identity.get(identity)

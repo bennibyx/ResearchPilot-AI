@@ -4,6 +4,9 @@ from researchpilot.ingestion.models import (
     DocumentMetadata,
     IngestedDocument,
     PageContent,
+    PDFTableCell,
+    PDFTableRow,
+    PDFTableStructure,
 )
 from researchpilot.retrieval.chunking import DocumentChunker
 from researchpilot.retrieval.embeddings import EmbeddingService
@@ -321,3 +324,247 @@ def test_search_returns_empty_for_unknown_document_id(tmp_path):
     )
 
     assert results == []
+
+
+def test_get_all_chunks_preserves_exact_chunk_records(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    result = make_result(
+        "1 Introduction\n"
+        "Attention mechanisms help models process context effectively. " * 8
+    )
+
+    document_id = store.add_document(result)
+    retrieved = store.get_all_chunks()
+
+    expected = {
+        (
+            f"{document_id}:page-{item.chunk.page_number}"
+            f":chunk-{item.chunk.chunk_index}"
+        ): item.chunk
+        for item in result.chunks
+    }
+
+    actual = {chunk.chunk_id: chunk for chunk in retrieved}
+
+    assert set(actual) == set(expected)
+
+    for chunk_id, original in expected.items():
+        stored = actual[chunk_id]
+
+        assert stored.document_id == document_id
+        assert stored.document_name == "sample.pdf"
+        assert stored.page_number == original.page_number
+        assert stored.chunk_index == original.chunk_index
+        assert stored.text == original.text
+        assert stored.start_char == original.start_char
+        assert stored.end_char == original.end_char
+        assert stored.section_title == original.section_title
+        assert stored.embedding_model == result.embedding_model
+
+    store.close()
+
+
+def test_explicit_collection_creation_creates_new_collection(tmp_path):
+    store = ChromaVectorStore(
+        tmp_path / "chroma",
+        collection_name="new_collection",
+        create_collection=True,
+    )
+
+    assert store.count() == 0
+    store.close()
+
+
+def test_explicit_collection_creation_refuses_existing_collection(tmp_path):
+    database_path = tmp_path / "chroma"
+
+    original = ChromaVectorStore(
+        database_path,
+        collection_name="protected_collection",
+        create_collection=True,
+    )
+    original.close()
+
+    with pytest.raises(Exception):
+        ChromaVectorStore(
+            database_path,
+            collection_name="protected_collection",
+            create_collection=True,
+        )
+
+    # Confirm the original collection remains accessible.
+    existing = ChromaVectorStore(
+        database_path,
+        collection_name="protected_collection",
+    )
+    assert existing.count() == 0
+    existing.close()
+
+
+def test_default_constructor_opens_existing_collection(tmp_path):
+    database_path = tmp_path / "chroma"
+
+    first = ChromaVectorStore(
+        database_path,
+        collection_name="existing_collection",
+    )
+    first.close()
+
+    second = ChromaVectorStore(
+        database_path,
+        collection_name="existing_collection",
+    )
+    assert second.count() == 0
+    second.close()
+
+
+def make_table_result(cell_value="Attention"):
+    """Create a processed document containing a real table chunk."""
+    base_result = make_result("")
+    original_page = base_result.document.pages[0]
+
+    table = PDFTableStructure(
+        page_number=1,
+        bbox=(10.0, 10.0, 150.0, 30.0),
+        row_count=2,
+        column_count=2,
+        block_indices=[0],
+        confidence=0.95,
+        reasons=["Test table structure"],
+        rows=[
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(
+                        text="Metric",
+                        bbox=(10.0, 10.0, 80.0, 20.0),
+                        column_index=0,
+                    ),
+                    PDFTableCell(
+                        text="Value",
+                        bbox=(80.0, 10.0, 150.0, 20.0),
+                        column_index=1,
+                    ),
+                ],
+                center_y=15.0,
+            ),
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(
+                        text=cell_value,
+                        bbox=(10.0, 20.0, 80.0, 30.0),
+                        column_index=0,
+                    ),
+                    PDFTableCell(
+                        text="0.95",
+                        bbox=(80.0, 20.0, 150.0, 30.0),
+                        column_index=1,
+                    ),
+                ],
+                center_y=25.0,
+            ),
+        ],
+        column_anchors=[45.0, 115.0],
+    )
+
+    page_with_table = original_page.model_copy(
+        update={"tables": [table]}
+    )
+    document_with_table = base_result.document.model_copy(
+        update={"pages": [page_with_table]}
+    )
+
+    pipeline = DocumentProcessingPipeline(
+        chunker=DocumentChunker(
+            chunk_size=100,
+            chunk_overlap=20,
+        ),
+        embedding_service=EmbeddingService(
+            model_name="fake-test-model",
+            model=FakeEmbeddingModel(),
+        ),
+    )
+
+    result = pipeline.process_document(document_with_table)
+
+    if not any(item.chunk.content_type == "table" for item in result.chunks):
+        raise AssertionError("The test fixture did not produce a table chunk.")
+
+    return result
+
+
+def test_table_metadata_survives_storage_search_and_get_all(tmp_path):
+    store = ChromaVectorStore(tmp_path / "chroma")
+    result = make_table_result()
+
+    document_id = store.add_document(result)
+    expected = next(
+        item.chunk
+        for item in result.chunks
+        if item.chunk.content_type == "table"
+    )
+
+    searched = store.search(
+        query_embedding=next(
+            item.embedding
+            for item in result.chunks
+            if item.chunk.content_type == "table"
+        ),
+        top_k=store.count(),
+    )
+
+    search_table = next(
+        chunk for chunk in searched
+        if chunk.content_type == "table"
+    )
+    all_table = next(
+        chunk for chunk in store.get_all_chunks()
+        if chunk.content_type == "table"
+    )
+
+    for actual in (search_table, all_table):
+        assert actual.document_id == document_id
+        assert actual.text == expected.text
+        assert actual.table_id == expected.table_id
+        assert actual.table_row_start == expected.table_row_start
+        assert actual.table_row_end == expected.table_row_end
+        assert actual.table_column_count == expected.table_column_count
+
+
+def test_table_metadata_survives_database_reopening(tmp_path):
+    database_path = tmp_path / "chroma"
+    result = make_table_result()
+
+    first_store = ChromaVectorStore(database_path)
+    first_store.add_document(result)
+
+    expected = next(
+        item.chunk
+        for item in result.chunks
+        if item.chunk.content_type == "table"
+    )
+    first_store.close()
+
+    reopened_store = ChromaVectorStore(database_path)
+    retrieved = reopened_store.get_all_chunks()
+
+    actual = next(
+        chunk for chunk in retrieved
+        if chunk.content_type == "table"
+    )
+
+    assert actual.table_id == expected.table_id
+    assert actual.table_row_start == expected.table_row_start
+    assert actual.table_row_end == expected.table_row_end
+    assert actual.table_column_count == expected.table_column_count
+
+
+def test_document_id_changes_when_table_structure_changes():
+    first = make_table_result("Metric A")
+    second = make_table_result("Metric B")
+
+    assert first.document.pages[0].text == second.document.pages[0].text
+
+    assert (
+        ChromaVectorStore.create_document_id(first)
+        != ChromaVectorStore.create_document_id(second)
+    )

@@ -5,8 +5,11 @@ from researchpilot.ingestion.models import (
     IngestedDocument,
     PageContent,
     PDFTextSpan,
+    PDFTableCell,
+    PDFTableRow,
+    PDFTableStructure,
 )
-from researchpilot.retrieval.chunking import DocumentChunker
+from researchpilot.retrieval.chunking import DocumentChunker, TextChunk
 
 
 def create_page(page_number, text):
@@ -418,3 +421,334 @@ def test_typography_rejects_numbered_mathematical_expression():
         ),
     ]
     assert DocumentChunker._find_section_headings(text, spans) == []
+
+def test_typography_detects_same_size_bold_references_heading():
+    text = "Experimental setup\nReferences\nJoshua Ainslie et al. 2020."
+    spans = [
+        create_span(
+            "Experimental setup",
+            block_index=0,
+            bold=False,
+            font_size=10.0,
+        ),
+        create_span(
+            "References",
+            block_index=1,
+            bold=True,
+            font_size=10.0,
+        ),
+        create_span(
+            "Joshua Ainslie et al. 2020.",
+            block_index=2,
+            bold=False,
+            font_size=10.0,
+        ),
+    ]
+
+    assert DocumentChunker._find_section_headings(text, spans) == [
+        (text.index("References"), "References")
+    ]
+
+
+def test_typography_splits_experimental_content_from_references():
+    text = (
+        "Experimental setup uses V100 GPUs.\n"
+        "References\n"
+        "Joshua Ainslie et al. 2020."
+    )
+    spans = [
+        create_span(
+            "Experimental setup uses V100 GPUs.",
+            block_index=0,
+            bold=False,
+            font_size=10.0,
+        ),
+        create_span(
+            "References",
+            block_index=1,
+            bold=True,
+            font_size=10.0,
+        ),
+        create_span(
+            "Joshua Ainslie et al. 2020.",
+            block_index=2,
+            bold=False,
+            font_size=10.0,
+        ),
+    ]
+
+    chunks = DocumentChunker(chunk_size=200).chunk_document(
+        create_document_with_spans(text, spans)
+    )
+
+    assert len(chunks) == 2
+    assert chunks[0].text == "Experimental setup uses V100 GPUs."
+    assert chunks[0].section_title is None
+    assert chunks[1].text.startswith("References")
+    assert chunks[1].section_title == "References"
+
+
+
+def test_typography_detects_lettered_appendix_heading():
+    text = (
+        "A\n"
+        "Implementation Details\n"
+        "The implementation uses sliding window attention."
+    )
+    letter = create_span("A", block_index=0, line_index=0)
+    title = create_span(
+        "Implementation Details",
+        block_index=0,
+        line_index=1,
+    )
+    body = create_span(
+        "The implementation uses sliding window attention.",
+        block_index=1,
+        bold=False,
+        font_size=10.0,
+    )
+
+    letter = letter.model_copy(
+        update={"bbox": (72.0, 64.6, 80.6, 76.5)}
+    )
+    title = title.model_copy(
+        update={"bbox": (92.6, 64.6, 212.5, 76.5)}
+    )
+
+    headings = DocumentChunker._find_section_headings(
+        text,
+        [letter, title, body],
+    )
+
+    assert headings == [(0, "A Implementation Details")]
+
+
+def test_typography_does_not_combine_letter_and_title_from_different_blocks():
+    text = "A\\nImplementation Details\\nOrdinary content."
+
+    spans = [
+        create_span("A", block_index=0, line_index=0),
+        create_span("Implementation Details", block_index=1, line_index=0),
+        create_span(
+            "Ordinary content.",
+            block_index=2,
+            bold=False,
+            font_size=10.0,
+        ),
+    ]
+
+    headings = DocumentChunker._find_section_headings(text, spans)
+
+    assert headings == []
+
+
+def make_text_chunk(**overrides):
+    values = {
+        "chunk_id": "research-paper:page-1:chunk-0",
+        "document_name": "research-paper.pdf",
+        "page_number": 1,
+        "chunk_index": 0,
+        "text": "Method | Accuracy",
+        "start_char": 0,
+        "end_char": len("Method | Accuracy"),
+    }
+    values.update(overrides)
+    return TextChunk(**values)
+
+
+def test_text_chunk_defaults_to_text_content_type():
+    chunk = make_text_chunk()
+
+    assert chunk.content_type == "text"
+    assert chunk.table_id is None
+    assert chunk.table_row_start is None
+    assert chunk.table_row_end is None
+    assert chunk.table_column_count is None
+
+
+def test_table_chunk_preserves_table_metadata():
+    chunk = make_text_chunk(
+        content_type="table",
+        table_id="research-paper:page-1:table-0",
+        table_row_start=0,
+        table_row_end=3,
+        table_column_count=2,
+    )
+
+    assert chunk.content_type == "table"
+    assert chunk.table_id == "research-paper:page-1:table-0"
+    assert chunk.table_row_start == 0
+    assert chunk.table_row_end == 3
+    assert chunk.table_column_count == 2
+
+
+def test_table_chunk_rejects_incomplete_metadata():
+    with pytest.raises(ValueError, match="complete table metadata"):
+        make_text_chunk(
+            content_type="table",
+            table_id="research-paper:page-1:table-0",
+            table_row_start=0,
+            table_row_end=3,
+        )
+
+
+def test_table_chunk_rejects_invalid_row_range():
+    with pytest.raises(ValueError, match="table_row_end must exceed"):
+        make_text_chunk(
+            content_type="table",
+            table_id="research-paper:page-1:table-0",
+            table_row_start=3,
+            table_row_end=3,
+            table_column_count=2,
+        )
+
+
+def test_text_chunk_rejects_table_metadata():
+    with pytest.raises(ValueError, match="Text chunks cannot contain"):
+        make_text_chunk(
+            table_id="research-paper:page-1:table-0",
+        )
+
+
+def create_test_table():
+    return PDFTableStructure(
+        page_number=1,
+        bbox=(0, 0, 100, 100),
+        row_count=3,
+        column_count=3,
+        block_indices=[0],
+        confidence=0.95,
+        reasons=["Aligned table rows"],
+        rows=[
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(text="Method", bbox=(0, 0, 20, 10), column_index=0),
+                    PDFTableCell(text="Dataset", bbox=(30, 0, 50, 10), column_index=1),
+                    PDFTableCell(text="Accuracy", bbox=(60, 0, 100, 10), column_index=2),
+                ],
+                center_y=5,
+            ),
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(text="Method A", bbox=(0, 20, 20, 30), column_index=0),
+                    PDFTableCell(text="Dataset X", bbox=(30, 20, 50, 30), column_index=1),
+                    PDFTableCell(text="91.2", bbox=(60, 20, 100, 30), column_index=2),
+                ],
+                center_y=25,
+            ),
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(text="Method B", bbox=(0, 40, 20, 50), column_index=0),
+                    PDFTableCell(text="88.4", bbox=(60, 40, 100, 50), column_index=2),
+                ],
+                center_y=45,
+            ),
+        ],
+        column_anchors=[10, 40, 80],
+        section_labels=[(1, "A")],
+    )
+
+
+def create_document_with_table(text=""):
+    document = create_document([text])
+    page = document.pages[0].model_copy(
+        update={"tables": [create_test_table()]}
+    )
+    return document.model_copy(update={"pages": [page]})
+
+
+def test_table_chunking_preserves_columns_and_rows():
+    document = create_document_with_table()
+    chunks = DocumentChunker(chunk_size=500).chunk_document(document)
+
+    assert len(chunks) == 1
+    chunk = chunks[0]
+
+    assert chunk.content_type == "table"
+    assert chunk.table_row_start == 0
+    assert chunk.table_row_end == 3
+    assert chunk.table_column_count == 3
+    assert "Method B |  | 88.4" in chunk.text
+    assert "[A] Method A | Dataset X | 91.2" in chunk.text
+
+
+def test_table_chunking_groups_rows_without_splitting_them():
+    document = create_document_with_table()
+    chunker = DocumentChunker(chunk_size=45, chunk_overlap=0)
+
+    chunks = chunker.chunk_document(document)
+
+    assert len(chunks) > 1
+    assert chunks[0].table_row_start == 0
+    assert chunks[-1].table_row_end == 3
+
+    for chunk in chunks:
+        assert chunk.content_type == "table"
+        assert chunk.table_row_end > chunk.table_row_start
+
+
+def test_table_only_page_produces_chunks():
+    document = create_document_with_table("")
+
+    chunks = DocumentChunker().chunk_document(document)
+
+    assert len(chunks) == 1
+    assert chunks[0].content_type == "table"
+    assert chunks[0].page_number == 1
+
+
+def test_table_chunk_ids_are_unique_and_have_table_metadata():
+    document = create_document_with_table("A short paragraph.")
+    chunks = DocumentChunker().chunk_document(document)
+
+    assert len(chunks) == 2
+    assert chunks[0].content_type == "text"
+    assert chunks[1].content_type == "table"
+    assert chunks[0].chunk_index == 0
+    assert chunks[1].chunk_index == 1
+    assert chunks[0].chunk_id != chunks[1].chunk_id
+    assert chunks[1].table_id.endswith(":table-0")
+
+def test_table_chunking_repeats_detected_headers():
+    document = create_document_with_table()
+
+    header = PDFTableRow(
+        cells=[
+            PDFTableCell(
+                text="Approach", bbox=(0, 0, 20, 10), column_index=0
+            ),
+            PDFTableCell(
+                text="Corpus", bbox=(30, 0, 50, 10), column_index=1
+            ),
+            PDFTableCell(
+                text="F1", bbox=(60, 0, 100, 10), column_index=2
+            ),
+        ],
+        center_y=0,
+    )
+
+    table = document.pages[0].tables[0].model_copy(
+        update={"header_rows": [header]}
+    )
+    page = document.pages[0].model_copy(update={"tables": [table]})
+    document = document.model_copy(update={"pages": [page]})
+
+    chunks = DocumentChunker(
+        chunk_size=45,
+        chunk_overlap=0,
+    ).chunk_document(document)
+
+    assert len(chunks) > 1
+
+    header_text = "Approach | Corpus | F1"
+
+    for chunk in chunks:
+        assert chunk.text.startswith(header_text + "\\n")
+        assert chunk.content_type == "table"
+
+    # Header rows must not affect original data-row indexing.
+    assert chunks[0].table_row_start == 0
+    assert chunks[-1].table_row_end == 3
+
+    for previous, current in zip(chunks, chunks[1:]):
+        assert previous.table_row_end == current.table_row_start

@@ -6,6 +6,8 @@ from researchpilot.rag.context import AssembledContext, EvidenceItem
 from researchpilot.research.comparison import PaperComparisonPipeline
 from researchpilot.research.models import (
     ComparisonObservationDraft,
+    NumericObservationRejection,
+    PaperComparison,
     PaperComparisonDraft,
 )
 
@@ -287,3 +289,169 @@ def test_pipeline_preserves_insufficient_evidence_dimensions():
         "results",
         "dataset",
     ]
+
+
+class GuidedFakeComparisonProvider(FakeComparisonProvider):
+    """Fake provider that records dimension-specific retrieval guidance."""
+
+    def __init__(self, draft):
+        super().__init__(draft)
+        self.guidance = None
+
+    def generate_with_retrieval_guidance(
+        self,
+        context,
+        document_ids,
+        dimension_evidence,
+    ):
+        self.calls += 1
+        self.guidance = dimension_evidence
+        return self.draft
+
+
+def make_dimension_evidence():
+    return {
+        "paper-a": {
+            "methodology": ["E1"],
+            "results": [],
+        },
+        "paper-b": {
+            "methodology": ["E2"],
+            "results": [],
+        },
+    }
+
+
+def test_pipeline_passes_valid_dimension_evidence_to_provider():
+    provider = GuidedFakeComparisonProvider(make_draft())
+    guidance = make_dimension_evidence()
+
+    result = PaperComparisonPipeline(provider).run(
+        make_context(),
+        ["paper-a", "paper-b"],
+        dimension_evidence=guidance,
+    )
+
+    assert len(result.observations) == 1
+    assert provider.calls == 1
+    assert provider.guidance == guidance
+
+
+def test_pipeline_rejects_unknown_dimension_guidance_evidence():
+    provider = GuidedFakeComparisonProvider(make_draft())
+    guidance = make_dimension_evidence()
+    guidance["paper-a"]["methodology"] = ["E9"]
+
+    with pytest.raises(ValueError, match="unavailable"):
+        PaperComparisonPipeline(provider).run(
+            make_context(),
+            ["paper-a", "paper-b"],
+            dimension_evidence=guidance,
+        )
+
+    assert provider.calls == 0
+
+
+def test_pipeline_rejects_evidence_from_wrong_paper_in_guidance():
+    provider = GuidedFakeComparisonProvider(make_draft())
+    guidance = make_dimension_evidence()
+    guidance["paper-a"]["methodology"] = ["E2"]
+
+    with pytest.raises(ValueError, match="does not belong"):
+        PaperComparisonPipeline(provider).run(
+            make_context(),
+            ["paper-a", "paper-b"],
+            dimension_evidence=guidance,
+        )
+
+    assert provider.calls == 0
+
+
+def test_pipeline_rejects_unknown_dimension_name():
+    provider = GuidedFakeComparisonProvider(make_draft())
+    guidance = make_dimension_evidence()
+    guidance["paper-a"]["unknown_dimension"] = ["E1"]
+
+    with pytest.raises(ValueError, match="Unknown comparison dimensions"):
+        PaperComparisonPipeline(provider).run(
+            make_context(),
+            ["paper-a", "paper-b"],
+            dimension_evidence=guidance,
+        )
+
+    assert provider.calls == 0
+
+
+def test_pipeline_rejects_duplicate_guidance_evidence_ids():
+    provider = GuidedFakeComparisonProvider(make_draft())
+    guidance = make_dimension_evidence()
+    guidance["paper-a"]["methodology"] = ["E1", "E1"]
+
+    with pytest.raises(ValueError, match="Duplicate evidence IDs"):
+        PaperComparisonPipeline(provider).run(
+            make_context(),
+            ["paper-a", "paper-b"],
+            dimension_evidence=guidance,
+        )
+
+    assert provider.calls == 0
+
+
+def test_pipeline_rejects_non_string_guidance_evidence_ids():
+    provider = GuidedFakeComparisonProvider(make_draft())
+    guidance = make_dimension_evidence()
+    guidance["paper-a"]["methodology"] = [123]
+
+    with pytest.raises(ValueError, match="non-empty strings"):
+        PaperComparisonPipeline(provider).run(
+            make_context(),
+            ["paper-a", "paper-b"],
+            dimension_evidence=guidance,
+        )
+
+    assert provider.calls == 0
+
+
+def test_pipeline_rejects_guidance_for_provider_without_support():
+    provider = FakeComparisonProvider(make_draft())
+
+    with pytest.raises(TypeError, match="does not support retrieval guidance"):
+        PaperComparisonPipeline(provider).run(
+            make_context(),
+            ["paper-a", "paper-b"],
+            dimension_evidence=make_dimension_evidence(),
+        )
+
+    assert provider.calls == 0
+
+
+def test_pipeline_preserves_numeric_rejection_diagnostics():
+    rejection = NumericObservationRejection(
+        document_id="paper-a",
+        dimension="dataset",
+        observation="The dataset contains 64 categories.",
+        evidence_ids=["E1"],
+        unsupported_numeric_values=["64"],
+        reason="The cited evidence does not support the numeric value.",
+    )
+    draft = make_draft()
+    draft = draft.model_copy(
+        update={"numeric_rejections": [rejection]}
+    )
+
+    result = PaperComparisonPipeline(
+        FakeComparisonProvider(draft)
+    ).run(make_context(), ["paper-a", "paper-b"])
+
+    assert result.numeric_rejections == [rejection]
+
+    serialized = result.model_dump(mode="json")
+    assert serialized["numeric_rejections"][0]["document_id"] == "paper-a"
+    assert serialized["numeric_rejections"][0]["unsupported_numeric_values"] == ["64"]
+
+    # Reports created before this field existed must remain loadable.
+    legacy_data = dict(serialized)
+    legacy_data.pop("numeric_rejections")
+    legacy_result = PaperComparison.model_validate(legacy_data)
+
+    assert legacy_result.numeric_rejections == []

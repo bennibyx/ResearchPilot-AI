@@ -81,10 +81,44 @@ class DocumentProcessingResult(BaseModel):
                     "Chunk page number cannot exceed the document page count"
                 )
 
-            if not page.has_text:
-                raise ValueError(
-                    "Chunks must reference pages containing extracted text"
+            if chunk.content_type == "text":
+                if not page.has_text:
+                    raise ValueError(
+                        "Text chunks must reference pages containing extracted text"
+                    )
+            elif chunk.content_type == "table":
+                matching_table = next(
+                    (
+                        table
+                        for index, table in enumerate(page.tables)
+                        if chunk.table_id
+                        == (
+                            f"{self.document.file_name}:"
+                            f"page-{page.page_number}:table-{index}"
+                        )
+                    ),
+                    None,
                 )
+
+                if matching_table is None:
+                    raise ValueError(
+                        "Table chunks must reference a table extracted from the same page"
+                    )
+
+                if (
+                    chunk.table_row_start is None
+                    or chunk.table_row_end is None
+                    or chunk.table_row_start >= chunk.table_row_end
+                    or chunk.table_row_end > matching_table.row_count
+                ):
+                    raise ValueError(
+                        "Table chunk row range must be valid for the extracted table"
+                    )
+
+                if chunk.table_column_count != matching_table.column_count:
+                    raise ValueError(
+                        "Table chunk column count must match the extracted table"
+                    )
 
         return self
 

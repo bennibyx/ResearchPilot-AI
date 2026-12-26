@@ -12,6 +12,14 @@ from researchpilot.retrieval.bm25 import BM25Retriever
 from researchpilot.retrieval.hybrid_retriever import HybridRetriever
 from researchpilot.rag.context import ContextAssembler
 from researchpilot.research.comparison import PaperComparisonPipeline
+from researchpilot.research.evidence_audit import audit_comparison
+from researchpilot.research.ollama_semantic_verifier import (
+    OllamaSemanticVerifier,
+)
+from researchpilot.research.semantic_orchestrator import (
+    verify_comparison_semantics,
+)
+from researchpilot.research.models import REQUIRED_COMPARISON_DIMENSIONS
 from researchpilot.research.dimension_retriever import (
     DimensionAwareEvidenceRetriever,
 )
@@ -43,7 +51,7 @@ MAX_CONTEXT_CHARS = 12000
 
 REPORT_PATH = Path(
     "data/evaluation/reports/"
-    "attention_is_all_you_need_v3_comparison_scope_v15.json"
+    "attention_is_all_you_need_v3_comparison_scope_v19.json"
 )
 
 
@@ -189,6 +197,32 @@ def main():
                     passage["included_in_context"] = True
                     passage["evidence_id"] = evidence.evidence_id
 
+        # Build model guidance only from evidence retained in the context.
+        dimension_evidence = {
+            document_id: {
+                dimension: []
+                for dimension in sorted(REQUIRED_COMPARISON_DIMENSIONS)
+            }
+            for document_id in selected_document_ids
+        }
+
+        for candidate in retrieval_result.candidates:
+            chunk = candidate.chunk
+            evidence = selected_evidence.get(
+                (chunk.document_id, chunk.chunk_id)
+            )
+
+            if evidence is None:
+                continue
+
+            for match in candidate.matches:
+                evidence_ids = dimension_evidence[
+                    chunk.document_id
+                ][match.dimension]
+
+                if evidence.evidence_id not in evidence_ids:
+                    evidence_ids.append(evidence.evidence_id)
+
         represented_documents = {
             item.document_id for item in context.evidence
         }
@@ -230,10 +264,34 @@ def main():
         comparison = pipeline.run(
             context=context,
             document_ids=selected_document_ids,
+            dimension_evidence=dimension_evidence,
         )
 
+        # Verify every observation against its cited evidence.
+        print("\nRunning semantic evidence verification...")
+        semantic_verifier = OllamaSemanticVerifier.from_environment()
+        semantic_report = verify_comparison_semantics(
+            comparison,
+            semantic_verifier,
+            provider="ollama",
+            model=semantic_verifier.model,
+        )
+
+        semantic_outcomes = {}
+        for verification in semantic_report.verifications:
+            outcome = verification.outcome
+            semantic_outcomes[outcome] = (
+                semantic_outcomes.get(outcome, 0) + 1
+            )
+
+        print("Semantic verification outcomes:", semantic_outcomes)
+
+        evidence_audit = audit_comparison(comparison)
+        print("\nEvidence audit status:", evidence_audit.status)
+        print("Evidence audit findings:", evidence_audit.finding_count)
+
         report = {
-            "experiment_name": "multi_paper_comparison_scope_v15",
+            "experiment_name": "multi_paper_comparison_scope_v19",
             "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
             "collection_name": COLLECTION,
             "collection_chunk_count": len(all_chunks),
@@ -256,11 +314,21 @@ def main():
                 "excluded_chunk_ids": context.excluded_chunk_ids,
             },
             "comparison": comparison.model_dump(mode="json"),
+            "semantic_verification": semantic_report.model_dump(
+                mode="json"
+            ),
+            "evidence_audit": evidence_audit.model_dump(mode="json"),
             "validation_notes": {
                 "citation_resolution": "completed",
                 "scope_validation": "completed",
                 "retrieval_provenance": "recorded",
-                "semantic_support": "requires manual evidence audit",
+                "semantic_support": (
+                    "model_assisted_verification_completed"
+                    "_human_review_required"
+                ),
+                "evidence_audit": (
+                    "heuristic_checks_completed_manual_review_required"
+                ),
             },
         }
 

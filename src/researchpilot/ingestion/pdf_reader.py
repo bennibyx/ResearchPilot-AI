@@ -10,6 +10,8 @@ from researchpilot.ingestion.models import (
     PDFTextSpan,
 )
 
+from researchpilot.ingestion.pdf_table_detector import PDFTableDetector
+
 
 DEFAULT_MAX_PDF_SIZE_BYTES = 100 * 1024 * 1024
 DEFAULT_MAX_PDF_PAGES = 500
@@ -68,6 +70,7 @@ def extract_pdf(
             )
 
         pages = []
+        table_detector = PDFTableDetector()
 
         for page_number, page in enumerate(document, start=1):
 
@@ -123,15 +126,23 @@ def extract_pdf(
                             )
                         )
 
+            page_data = {
+                "page_number": page_number,
+                "text": text,
+                "character_count": len(text),
+                "has_text": bool(text),
+                "image_count": len(page.get_images(full=True)),
+                "text_blocks": text_blocks,
+                "text_spans": text_spans,
+            }
+
+            detection_page = PageContent(**page_data)
+            tables = table_detector.detect_structures(detection_page)
+
             pages.append(
                 PageContent(
-                    page_number=page_number,
-                    text=text,
-                    character_count=len(text),
-                    has_text=bool(text),
-                    image_count=len(page.get_images(full=True)),
-                    text_blocks=text_blocks,
-                    text_spans=text_spans,
+                    **page_data,
+                    tables=tables,
                 )
             )
 

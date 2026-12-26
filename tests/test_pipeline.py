@@ -165,7 +165,7 @@ def test_result_rejects_chunks_from_pages_without_text():
 
     with pytest.raises(
         ValueError,
-        match="pages containing extracted text",
+        match="Text chunks must reference pages containing extracted text",
     ):
         DocumentProcessingResult(
             document=document,
@@ -191,4 +191,182 @@ def test_result_rejects_empty_embedding_model_name():
             quality_report=document.quality_report,
             chunks=[],
             embedding_model="   ",
+        )
+
+
+def make_pipeline_test_table():
+    from researchpilot.ingestion.models import (
+        PDFTableCell,
+        PDFTableRow,
+        PDFTableStructure,
+    )
+
+    return PDFTableStructure(
+        page_number=1,
+        bbox=(0, 0, 100, 100),
+        row_count=1,
+        column_count=2,
+        block_indices=[0],
+        confidence=0.95,
+        reasons=["Aligned table rows"],
+        rows=[
+            PDFTableRow(
+                cells=[
+                    PDFTableCell(
+                        text="Method",
+                        bbox=(0, 10, 40, 20),
+                        column_index=0,
+                    ),
+                    PDFTableCell(
+                        text="Accuracy",
+                        bbox=(50, 10, 100, 20),
+                        column_index=1,
+                    ),
+                ],
+                center_y=15,
+            )
+        ],
+        column_anchors=[20, 75],
+    )
+
+
+def test_result_accepts_table_chunk_on_table_only_page():
+    from researchpilot.retrieval.chunking import TextChunk
+    from researchpilot.retrieval.pipeline import DocumentProcessingResult
+
+    document = make_document("")
+    table = make_pipeline_test_table()
+    page = document.pages[0].model_copy(update={"tables": [table]})
+    document = document.model_copy(update={"pages": [page]})
+
+    chunk = TextChunk(
+        chunk_id="sample.pdf:page-1:chunk-0",
+        document_name="sample.pdf",
+        page_number=1,
+        chunk_index=0,
+        text="Method | Accuracy",
+        start_char=0,
+        end_char=len("Method | Accuracy"),
+        content_type="table",
+        table_id="sample.pdf:page-1:table-0",
+        table_row_start=0,
+        table_row_end=1,
+        table_column_count=2,
+    )
+
+    result = DocumentProcessingResult(
+        document=document,
+        quality_report=document.quality_report,
+        chunks=[EmbeddedChunk(chunk=chunk, embedding=[1.0, 2.0, 3.0])],
+        embedding_model="fake-test-model",
+    )
+
+    assert len(result.chunks) == 1
+    assert result.chunks[0].chunk.content_type == "table"
+
+
+def test_result_rejects_table_chunk_with_unknown_table_id():
+    from researchpilot.retrieval.chunking import TextChunk
+    from researchpilot.retrieval.pipeline import DocumentProcessingResult
+
+    document = make_document("")
+    table = make_pipeline_test_table()
+    page = document.pages[0].model_copy(update={"tables": [table]})
+    document = document.model_copy(update={"pages": [page]})
+
+    chunk = TextChunk(
+        chunk_id="sample.pdf:page-1:chunk-0",
+        document_name="sample.pdf",
+        page_number=1,
+        chunk_index=0,
+        text="Method | Accuracy",
+        start_char=0,
+        end_char=len("Method | Accuracy"),
+        content_type="table",
+        table_id="sample.pdf:page-1:table-99",
+        table_row_start=0,
+        table_row_end=1,
+        table_column_count=2,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Table chunks must reference a table extracted from the same page",
+    ):
+        DocumentProcessingResult(
+            document=document,
+            quality_report=document.quality_report,
+            chunks=[EmbeddedChunk(chunk=chunk, embedding=[1.0, 2.0, 3.0])],
+            embedding_model="fake-test-model",
+        )
+
+def test_result_rejects_table_chunk_with_invalid_row_range():
+    from researchpilot.retrieval.chunking import TextChunk
+    from researchpilot.retrieval.pipeline import DocumentProcessingResult
+
+    document = make_document("")
+    table = make_pipeline_test_table()
+    page = document.pages[0].model_copy(update={"tables": [table]})
+    document = document.model_copy(update={"pages": [page]})
+
+    chunk = TextChunk(
+        chunk_id="sample.pdf:page-1:chunk-0",
+        document_name="sample.pdf",
+        page_number=1,
+        chunk_index=0,
+        text="Method | Accuracy",
+        start_char=0,
+        end_char=len("Method | Accuracy"),
+        content_type="table",
+        table_id="sample.pdf:page-1:table-0",
+        table_row_start=0,
+        table_row_end=2,
+        table_column_count=2,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Table chunk row range must be valid",
+    ):
+        DocumentProcessingResult(
+            document=document,
+            quality_report=document.quality_report,
+            chunks=[EmbeddedChunk(chunk=chunk, embedding=[1.0, 2.0, 3.0])],
+            embedding_model="fake-test-model",
+        )
+
+
+def test_result_rejects_table_chunk_with_mismatched_column_count():
+    from researchpilot.retrieval.chunking import TextChunk
+    from researchpilot.retrieval.pipeline import DocumentProcessingResult
+
+    document = make_document("")
+    table = make_pipeline_test_table()
+    page = document.pages[0].model_copy(update={"tables": [table]})
+    document = document.model_copy(update={"pages": [page]})
+
+    chunk = TextChunk(
+        chunk_id="sample.pdf:page-1:chunk-0",
+        document_name="sample.pdf",
+        page_number=1,
+        chunk_index=0,
+        text="Method | Accuracy",
+        start_char=0,
+        end_char=len("Method | Accuracy"),
+        content_type="table",
+        table_id="sample.pdf:page-1:table-0",
+        table_row_start=0,
+        table_row_end=1,
+        table_column_count=3,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Table chunk column count must match",
+    ):
+        DocumentProcessingResult(
+            document=document,
+            quality_report=document.quality_report,
+            chunks=[EmbeddedChunk(chunk=chunk, embedding=[1.0, 2.0, 3.0])],
+            embedding_model="fake-test-model",
         )

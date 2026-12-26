@@ -5,6 +5,7 @@ import re
 import os
 from urllib.parse import urlparse
 from typing import Any
+from dataclasses import dataclass
 
 from openai import OpenAI
 from pydantic import ValidationError
@@ -15,9 +16,19 @@ from researchpilot.research.models import (
     ComparisonObservationDraft,
     ComparisonCitationDraft,
     PaperComparisonDraft,
+    NumericObservationRejection,
     PaperComparisonLLMResponse,
     PaperEvidenceCoverage,
 )
+
+
+@dataclass(frozen=True)
+class PaperExtractionResult:
+    """Validated paper observations and application-owned rejection diagnostics."""
+
+    response: PaperComparisonLLMResponse
+    numeric_rejections: list[NumericObservationRejection]
+
 
 
 COMPARISON_SYSTEM_INSTRUCTIONS = """
@@ -62,6 +73,17 @@ Never use generic scientific assumptions as paper-specific facts.
     sample sizes, limitations, confounding variables, or controls.
 14. Do not treat missing retrieved evidence as proof that something does
     not exist in the full paper.
+15. The research question provides context only. It does not authorize
+    cross-paper analysis during this single-paper extraction step.
+16. Do NOT mention, evaluate, summarize, or make claims about a counterpart
+    paper. Extract facts about the current paper only.
+17. Do NOT describe the absence of information about another paper as a
+    limitation, weakness, or constraint of the current paper.
+18. A limitation must be explicitly acknowledged by the current paper's
+    authors. Missing retrieved information is not an author-reported
+    limitation.
+19. If evidence does not establish a dimension for the current paper,
+    use insufficient_evidence_dimensions rather than inventing a claim.
 
 DIMENSION DEFINITIONS
 
@@ -70,6 +92,11 @@ research_objective:
   explicitly state they are addressing.
 - Prefer the abstract, introduction, or explicit contribution statements.
 - Do NOT use a strong experimental result as a substitute for the objective.
+- Do NOT attach BLEU scores, accuracy values, benchmark results, dataset
+  years, or experimental performance claims to the research objective.
+- Describe the research problem, aim, and motivation only.
+- Keep experimental results in the results dimension, and only when
+  directly supported by the cited evidence.
 - Do NOT describe a dataset or benchmark as the research objective unless
   the authors explicitly identify it as their aim.
 
@@ -248,12 +275,39 @@ _STRUCTURAL_REFERENCE_PATTERN = re.compile(
 
 
 def _numeric_tokens(text: str) -> set[str]:
-    """Return scientific numeric values, excluding structural references."""
+    """Return scientific numeric values, excluding metric and structural identifiers."""
+    text = re.sub(r"\bBLEU-\d+\b", " ", text, flags=re.IGNORECASE)
     text = _STRUCTURAL_REFERENCE_PATTERN.sub(" ", text)
     return {
         match.replace(",", "").lower()
         for match in _NUMERIC_TOKEN_PATTERN.findall(text)
     }
+
+
+def _numeric_retry_guidance(validation_error: str) -> str:
+    """Build targeted correction instructions for unsupported numeric claims."""
+    marker = (
+        "contains numerical values absent from its cited evidence:"
+    )
+    if marker not in validation_error:
+        return ""
+
+    return (
+        "\\nNUMERICAL VALIDATION FAILURE: "
+        + validation_error
+        + "\\nThe values listed above are not supported by the cited passages. "
+        "Re-examine ALL supplied evidence passages for this paper, not only "
+        "the passages cited by the failed observation. If another supplied "
+        "passage directly supports the complete claim, replace the incorrect "
+        "citation with that passage's exact evidence ID. Do not select a "
+        "passage merely because it contains the same number; it must support "
+        "the entire claim. If no supplied passage supports the complete claim, "
+        "remove the unsupported detail. "
+        "Remove every unsupported numerical value and any detail that depends "
+        "on it. Do not replace a rejected number with another number. "
+        "Keep an observation only if its remaining claim is directly supported. "
+        "Otherwise remove it and mark the dimension insufficient when appropriate."
+    )
 
 
 def _validate_numeric_claim_support(
@@ -279,11 +333,87 @@ def _validate_numeric_claim_support(
 
         unsupported = sorted(claim_numbers - supported_numbers)
         if unsupported:
+            cited_evidence_ids = [
+                citation.evidence_id
+                for citation in observation.citations
+            ]
             raise ValueError(
                 f"Observation in dimension {observation.dimension!r} "
                 "contains numerical values absent from its cited evidence: "
-                f"{unsupported}"
+                f"{unsupported}. "
+                f"Observation text: {observation.observation[:500]!r}. "
+                f"Cited evidence IDs: {cited_evidence_ids!r}"
             )
+
+
+def _filter_numeric_observations(
+    response: PaperComparisonLLMResponse,
+    evidence_texts: dict[str, str],
+    document_id: str,
+) -> tuple[
+    PaperComparisonLLMResponse,
+    list[NumericObservationRejection],
+]:
+    """Reject unsupported numeric observations without modifying their text."""
+    accepted = []
+    rejected = []
+
+    for observation in response.observations:
+        claim_numbers = _numeric_tokens(observation.observation)
+        cited_texts = [
+            evidence_texts[citation.evidence_id]
+            for citation in observation.citations
+            if citation.evidence_id in evidence_texts
+        ]
+        supported_numbers = (
+            set().union(*(_numeric_tokens(text) for text in cited_texts))
+            if cited_texts
+            else set()
+        )
+        unsupported = sorted(claim_numbers - supported_numbers)
+
+        if unsupported:
+            rejected.append(
+                NumericObservationRejection(
+                    document_id=document_id,
+                    dimension=observation.dimension,
+                    observation=observation.observation,
+                    evidence_ids=[
+                        citation.evidence_id
+                        for citation in observation.citations
+                    ],
+                    unsupported_numeric_values=unsupported,
+                    reason=(
+                        "The observation contains numeric values absent "
+                        "from its cited evidence."
+                    ),
+                )
+            )
+        else:
+            accepted.append(observation)
+
+    observed_dimensions = {
+        observation.dimension for observation in accepted
+    }
+
+    insufficient_dimensions = (
+        set(response.insufficient_evidence_dimensions)
+        - observed_dimensions
+    )
+
+    # Rejected observations leave their dimensions insufficient only
+    # when no accepted observation remains in that dimension.
+    for item in rejected:
+        if item.dimension not in observed_dimensions:
+            insufficient_dimensions.add(item.dimension)
+
+    filtered_response = PaperComparisonLLMResponse(
+        observations=accepted,
+        insufficient_evidence_dimensions=sorted(insufficient_dimensions),
+    )
+
+    return filtered_response, rejected
+
 
 
 class OllamaPaperComparisonProvider:
@@ -347,7 +477,8 @@ class OllamaPaperComparisonProvider:
         context: AssembledContext,
         document_id: str,
         evidence_sources: dict[str, str],
-    ) -> PaperComparisonLLMResponse:
+        dimension_evidence: dict[str, list[str]] | None = None,
+    ) -> PaperExtractionResult:
         """Ask the model to extract facts from one paper only."""
         paper_evidence = [
             item
@@ -355,16 +486,39 @@ class OllamaPaperComparisonProvider:
             if item.document_id == document_id
         ]
         if not paper_evidence:
-            return PaperComparisonLLMResponse(
-                observations=[],
-                insufficient_evidence_dimensions=sorted(
-                    REQUIRED_COMPARISON_DIMENSIONS
+            return PaperExtractionResult(
+                response=PaperComparisonLLMResponse(
+                    observations=[],
+                    insufficient_evidence_dimensions=sorted(
+                        REQUIRED_COMPARISON_DIMENSIONS
+                    ),
                 ),
+                numeric_rejections=[],
             )
 
         paper_context = "\n\n".join(
             self._format_evidence(item) for item in paper_evidence
         )
+
+        dimension_guidance = ""
+        if dimension_evidence is not None:
+            guidance_lines = []
+            for dimension in sorted(REQUIRED_COMPARISON_DIMENSIONS):
+                evidence_ids = dimension_evidence.get(dimension, [])
+                guidance_lines.append(
+                    f"{dimension}: {', '.join(evidence_ids) if evidence_ids else 'No selected retrieval matches'}"
+                )
+
+            dimension_guidance = (
+                "DIMENSION-SPECIFIC RETRIEVAL GUIDANCE:\n"
+                + "\n".join(guidance_lines)
+                + "\nThese IDs are retrieval relevance hints, not proof. "
+                "Prioritize examining them for their corresponding dimensions, "
+                "but inspect all supplied passages. You may cite any supplied "
+                "passage from this paper if it directly supports the claim. "
+                "An empty match list does not prove that evidence is absent."
+            )
+
         messages = [
             {
                 "role": "system",
@@ -375,6 +529,7 @@ class OllamaPaperComparisonProvider:
                 "content": (
                     f"Research question:\n{context.question}\n\n"
                     f"Paper ID:\n{document_id}\n\n"
+                    f"{dimension_guidance}\n\n"
                     f"Evidence from this paper only:\n{paper_context}\n\n"
                     "Extract only facts directly supported by these passages. "
                     "Use single_paper scope for every observation. "
@@ -406,8 +561,9 @@ class OllamaPaperComparisonProvider:
                 },
                 temperature=0.1,
                 top_p=0.8,
-                max_tokens=2500,
+                max_tokens=4000,
                 extra_body={
+                    "think": False,
                     "options": {
                         "repeat_penalty": 1.15,
                     }
@@ -420,6 +576,7 @@ class OllamaPaperComparisonProvider:
             content = getattr(message, "content", None)
             finish_reason = getattr(choice, "finish_reason", None)
 
+            parsed = None
             try:
                 if not isinstance(content, str) or not content.strip():
                     raise ValueError("The model returned an empty response")
@@ -437,11 +594,27 @@ class OllamaPaperComparisonProvider:
                     item.evidence_id: item.text
                     for item in paper_evidence
                 }
-                _validate_numeric_claim_support(
-                    model_response,
-                    evidence_texts,
+                if attempt == 0:
+                    _validate_numeric_claim_support(
+                        model_response,
+                        evidence_texts,
+                    )
+                    return PaperExtractionResult(
+                        response=model_response,
+                        numeric_rejections=[],
+                    )
+
+                filtered_response, numeric_rejections = (
+                    _filter_numeric_observations(
+                        model_response,
+                        evidence_texts,
+                        document_id,
+                    )
                 )
-                return model_response
+                return PaperExtractionResult(
+                    response=filtered_response,
+                    numeric_rejections=numeric_rejections,
+                )
 
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
                 if attempt == 1:
@@ -458,18 +631,62 @@ class OllamaPaperComparisonProvider:
                         f"validation_error={exc}"
                     ) from exc
 
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": content if isinstance(content, str) else "",
-                    }
+
+                retry_reason = (
+                    "Your previous response failed validation because "
+                    "generation was truncated by the output token limit. "
+                    "Produce a fresh, concise JSON response."
+                    if finish_reason == "length"
+                    else "Your previous response failed validation. "
                 )
+
+                conflicting_dimensions = []
+                if isinstance(parsed, dict):
+                    raw_observations = parsed.get("observations", [])
+                    raw_insufficient = parsed.get(
+                        "insufficient_evidence_dimensions", []
+                    )
+
+                    observed_dimensions = {
+                        item.get("dimension")
+                        for item in raw_observations
+                        if isinstance(item, dict)
+                        and isinstance(item.get("dimension"), str)
+                    }
+                    insufficient_dimensions = {
+                        dimension
+                        for dimension in raw_insufficient
+                        if isinstance(dimension, str)
+                    }
+
+                    conflicting_dimensions = sorted(
+                        observed_dimensions & insufficient_dimensions
+                    )
+
+                conflict_guidance = (
+                    " Conflicting dimensions: "
+                    + ", ".join(conflicting_dimensions)
+                    + "."
+                    if conflicting_dimensions
+                    else ""
+                )
+
+                valid_evidence_ids = ", ".join(
+                    sorted(item.evidence_id for item in paper_evidence)
+                )
+
                 messages.append(
                     {
                         "role": "user",
                         "content": (
-                            "Your previous response failed validation. "
-                            "Correct it using only the evidence from this "
+                            retry_reason
+                            + " Valid evidence IDs for this paper: "
+                            + valid_evidence_ids
+                            + ". Cite only these exact IDs. Never use document "
+                            "IDs, chunk IDs, or invented evidence IDs as citations. "
+                            + conflict_guidance
+                            + _numeric_retry_guidance(str(exc))
+                            + " Correct it using only the evidence from this "
                             "one paper. Every observation must use "
                             'comparison_scope="single_paper" and cite only '
                             f"evidence belonging to {document_id!r}. "
@@ -477,20 +694,30 @@ class OllamaPaperComparisonProvider:
                             "Return the required JSON only. "
                             f"Validation error: {exc}\\n\\n"
                             "IMPORTANT CORRECTION RULES:\\n"
-                            "- Resolve any dimension appearing in both "
-                            "observations and insufficient_evidence_dimensions.\\n"
-                            "- Re-examine the supplied evidence for that dimension.\\n"
-                            "- If at least one observation is directly supported, "
-                            "retain supported observations and remove that dimension "
-                            "from insufficient_evidence_dimensions.\\n"
-                            "- If no observation is directly supported, remove its "
-                            "unsupported observations and mark the dimension as "
-                            "insufficient.\\n"
+                            "- Resolve every conflicting dimension before "
+                            "returning JSON.\\n"
+                            "- Re-examine the supplied evidence for each "
+                            "conflicting dimension, not just your previous "
+                            "answer.\\n"
+                            "- Choose exactly ONE outcome for that dimension: "
+                            "either one or more directly supported observations, "
+                            "OR an insufficient-evidence marker. Never both.\\n"
+                            "- If evidence directly supports at least one claim, "
+                            "keep only those supported observations and remove "
+                            "that dimension from insufficient_evidence_dimensions.\\n"
+                            "- If no claim is directly supported, remove all "
+                            "observations for that dimension and include it in "
+                            "insufficient_evidence_dimensions.\\n"
+                            "- Return the complete corrected JSON object, not a "
+                            "partial patch or explanation.\\n"
                             "- Never retain unsupported claims or remove an "
                             "insufficiency marker merely to pass validation.\\n"
                             "- Preserve all other validation requirements.\\n"
-                            "- For every numerical value, inspect the exact cited "
-                            "passages and verify that the value appears there.\\n"
+                            "- For every numerical value, inspect ALL supplied "
+                            "evidence passages for this paper. If another passage "
+                            "directly supports the complete claim, use its exact "
+                            "evidence ID as a citation. Verify every numerical "
+                            "detail against the passage or passages actually cited.\\n"
                             "- Remove unsupported numerical details; never guess "
                             "or substitute a plausible value.\\n"
                             "- Do not add learning rates, percentages, scores, "
@@ -508,14 +735,22 @@ class OllamaPaperComparisonProvider:
     @staticmethod
     def _assemble_comparison(
         document_ids: list[str],
-        paper_responses: dict[str, PaperComparisonLLMResponse],
+        paper_responses: dict[str, PaperExtractionResult],
     ) -> PaperComparisonDraft:
-        """Preserve independently extracted facts and paper-level coverage."""
+        """Preserve accepted observations, rejection diagnostics, and coverage."""
         observations = []
         paper_coverage = []
+        numeric_rejections = []
 
         for document_id in document_ids:
-            response = paper_responses.get(document_id)
+            extraction = paper_responses.get(document_id)
+            response = (
+                extraction.response if extraction is not None else None
+            )
+
+            if extraction is not None:
+                numeric_rejections.extend(extraction.numeric_rejections)
+
             paper_observations = (
                 response.observations if response is not None else []
             )
@@ -534,7 +769,6 @@ class OllamaPaperComparisonProvider:
             missing_dimensions = sorted(
                 REQUIRED_COMPARISON_DIMENSIONS - observed_dimensions
             )
-
             paper_coverage.append(
                 PaperEvidenceCoverage(
                     document_id=document_id,
@@ -548,9 +782,7 @@ class OllamaPaperComparisonProvider:
             set(coverage.insufficient_evidence_dimensions)
             for coverage in paper_coverage
         ]
-        global_missing = sorted(
-            set.intersection(*missing_by_paper)
-        )
+        global_missing = sorted(set.intersection(*missing_by_paper))
         all_missing = set.union(*missing_by_paper)
         incomplete_coverage = sorted(all_missing - set(global_missing))
 
@@ -560,12 +792,35 @@ class OllamaPaperComparisonProvider:
             insufficient_evidence_dimensions=global_missing,
             incompletely_covered_dimensions=incomplete_coverage,
             paper_coverage=paper_coverage,
+            numeric_rejections=numeric_rejections,
         )
 
     def generate(
         self,
         context: AssembledContext,
         document_ids: list[str],
+    ) -> PaperComparisonDraft:
+        """Extract facts without dimension-specific retrieval guidance."""
+        return self._generate(context, document_ids)
+
+    def generate_with_retrieval_guidance(
+        self,
+        context: AssembledContext,
+        document_ids: list[str],
+        dimension_evidence: dict[str, dict[str, list[str]]],
+    ) -> PaperComparisonDraft:
+        """Extract facts using dimension-specific retrieval guidance."""
+        return self._generate(
+            context,
+            document_ids,
+            dimension_evidence=dimension_evidence,
+        )
+
+    def _generate(
+        self,
+        context: AssembledContext,
+        document_ids: list[str],
+        dimension_evidence: dict[str, dict[str, list[str]]] | None = None,
     ) -> PaperComparisonDraft:
         """Extract facts independently, then assemble a sourced comparison."""
         if not isinstance(context, AssembledContext):
@@ -626,6 +881,11 @@ class OllamaPaperComparisonProvider:
                 context,
                 document_id,
                 evidence_sources,
+                dimension_evidence=(
+                    dimension_evidence.get(document_id)
+                    if dimension_evidence is not None
+                    else None
+                ),
             )
 
         return self._assemble_comparison(

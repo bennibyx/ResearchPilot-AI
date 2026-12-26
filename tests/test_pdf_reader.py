@@ -268,3 +268,53 @@ def test_extract_pdf_empty_page_has_no_text_blocks(tmp_path):
 
     assert result.pages[0].text_blocks == []
     assert result.pages[0].has_text is False
+
+
+def test_extract_pdf_preserves_transformer_table():
+    from pathlib import Path
+
+    pdf_path = (
+        Path(__file__).resolve().parents[1]
+        / "data/sample_papers/attention_is_all_you_need.pdf"
+    )
+
+    result = extract_pdf(pdf_path)
+    tables = result.pages[8].tables
+
+    assert len(tables) == 1
+
+    table = tables[0]
+    assert table.page_number == 9
+    assert table.row_count == 20
+    assert table.column_count == 13
+    assert len(table.rows) == 20
+    assert len(table.column_anchors) == 13
+    assert (10, "(C)") in table.section_labels
+    assert (18, "(E)") in table.section_labels
+
+
+def test_extract_pdf_preserves_longformer_table():
+    from pathlib import Path
+
+    pdf_path = (
+        Path(__file__).resolve().parents[1]
+        / "data/sample_papers/longformer.pdf"
+    )
+
+    result = extract_pdf(pdf_path)
+    tables = result.pages[9].tables
+
+    assert len(tables) == 1
+
+    table = tables[0]
+    assert table.page_number == 10
+    assert table.row_count == 7
+    assert table.column_count == 4
+    assert len(table.rows) == 7
+    assert len(table.column_anchors) == 4
+
+    first_row = table.rows[0]
+    assert [cell.column_index for cell in first_row.cells] == [0, 1, 2, 3]
+    assert first_row.cells[0].text == "Discourse-aware ( 2018 )"
+    assert first_row.cells[1].text == "35.80"
+    assert first_row.cells[3].text == "31.80"
