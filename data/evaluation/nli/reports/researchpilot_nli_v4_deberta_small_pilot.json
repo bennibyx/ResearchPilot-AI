@@ -1,0 +1,299 @@
+{
+  "experiment_id": "researchpilot_nli_v4_20261230T062602_297740Z",
+  "evaluated_at_utc": "2026-12-30T06:26:02.297728+00:00",
+  "dataset_id": "researchpilot_nli_v4",
+  "dataset_version": "4.0.0",
+  "model_name": "cross-encoder/nli-deberta-v3-small",
+  "model_revision": null,
+  "device": "mps",
+  "batch_size": 2,
+  "input_order": {
+    "first": "evidence/premise",
+    "second": "claim/hypothesis"
+  },
+  "logit_label_mapping": {
+    "0": "contradiction",
+    "1": "entailment",
+    "2": "neutral"
+  },
+  "score_type": "raw_logits",
+  "probabilities_calibrated": false,
+  "predictions": [
+    {
+      "example_id": "nli-001",
+      "expected_label": "entailment",
+      "predicted_label": "entailment",
+      "raw_logits": [
+        -2.505307674407959,
+        2.6248364448547363,
+        -0.22391533851623535
+      ],
+      "category": "direct_support",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 5"
+    },
+    {
+      "example_id": "nli-002a",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.5385268926620483,
+        0.4768906831741333,
+        0.4967139959335327
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-002b",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.9521551728248596,
+        -1.5939332246780396,
+        3.2304885387420654
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-002c",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.847867488861084,
+        -0.7209077477455139,
+        2.155691385269165
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-002d",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.8696489334106445,
+        -2.3242993354797363,
+        3.9751369953155518
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-002e",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -1.2150318622589111,
+        -1.2259355783462524,
+        3.0820751190185547
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-002f",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.8542417287826538,
+        -0.17209143936634064,
+        1.5822713375091553
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-003",
+      "expected_label": "contradiction",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        0.3842029273509979,
+        -0.5522669553756714,
+        0.4191247820854187
+      ],
+      "category": "direct_contradiction",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 9"
+    },
+    {
+      "example_id": "nli-004",
+      "expected_label": "neutral",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.7169176340103149,
+        -3.9105091094970703,
+        5.4476847648620605
+      ],
+      "category": "scope",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-005",
+      "expected_label": "entailment",
+      "predicted_label": "entailment",
+      "raw_logits": [
+        -4.016664981842041,
+        4.905750751495361,
+        -1.2646560668945312
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/attention_is_all_you_need.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-006",
+      "expected_label": "contradiction",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -1.2466320991516113,
+        -1.2754416465759277,
+        2.678464412689209
+      ],
+      "category": "direct_contradiction",
+      "source_reference": "data/sample_papers/attention_is_all_you_need.pdf, PDF page 7"
+    },
+    {
+      "example_id": "nli-007",
+      "expected_label": "neutral",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -2.0734853744506836,
+        -2.971628189086914,
+        5.859136581420898
+      ],
+      "category": "qualified_claim",
+      "source_reference": "data/sample_papers/attention_is_all_you_need.pdf, PDF page 6"
+    },
+    {
+      "example_id": "nli-008",
+      "expected_label": "entailment",
+      "predicted_label": "entailment",
+      "raw_logits": [
+        -3.724207639694214,
+        4.733311176300049,
+        -1.3477332592010498
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/attention_is_all_you_need.pdf, PDF page 10"
+    },
+    {
+      "example_id": "nli-009",
+      "expected_label": "entailment",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        1.5738780498504639,
+        -3.1795668601989746,
+        1.7450377941131592
+      ],
+      "category": "direct_support",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 5"
+    },
+    {
+      "example_id": "nli-010",
+      "expected_label": "neutral",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -1.4453123807907104,
+        -3.4003806114196777,
+        5.617374420166016
+      ],
+      "category": "unrelated_evidence",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-011",
+      "expected_label": "contradiction",
+      "predicted_label": "entailment",
+      "raw_logits": [
+        -0.49992474913597107,
+        2.1757779121398926,
+        -1.7412184476852417
+      ],
+      "category": "numerical_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-012",
+      "expected_label": "neutral",
+      "predicted_label": "contradiction",
+      "raw_logits": [
+        4.405162811279297,
+        -3.173837423324585,
+        -1.3091217279434204
+      ],
+      "category": "attribution",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 5"
+    },
+    {
+      "example_id": "nli-013",
+      "expected_label": "neutral",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -0.9975817203521729,
+        -3.685304880142212,
+        5.528016090393066
+      ],
+      "category": "unrelated_evidence",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 8"
+    },
+    {
+      "example_id": "nli-014",
+      "expected_label": "neutral",
+      "predicted_label": "neutral",
+      "raw_logits": [
+        -1.1442334651947021,
+        -3.212711811065674,
+        5.132784366607666
+      ],
+      "category": "qualified_claim",
+      "source_reference": "data/sample_papers/longformer.pdf, PDF page 5"
+    }
+  ],
+  "metrics": {
+    "total_examples": 19,
+    "correct_predictions": 8,
+    "accuracy": 0.42105263157894735,
+    "macro_f1": 0.3095238095238095,
+    "class_metrics": {
+      "entailment": {
+        "precision": 0.75,
+        "recall": 0.3,
+        "f1": 0.4285714285714285,
+        "support": 10
+      },
+      "contradiction": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 3
+      },
+      "neutral": {
+        "precision": 0.35714285714285715,
+        "recall": 0.8333333333333334,
+        "f1": 0.5,
+        "support": 6
+      }
+    },
+    "confusion_matrix": {
+      "entailment": {
+        "entailment": 3,
+        "contradiction": 0,
+        "neutral": 7
+      },
+      "contradiction": {
+        "entailment": 1,
+        "contradiction": 0,
+        "neutral": 2
+      },
+      "neutral": {
+        "entailment": 0,
+        "contradiction": 1,
+        "neutral": 5
+      }
+    },
+    "false_acceptance_count": 1,
+    "false_rejection_count": 7,
+    "false_acceptance_rate": 0.1111111111111111,
+    "false_rejection_rate": 0.7
+  },
+  "metric_note": "A zero false-acceptance or false-rejection rate can represent an undefined rate when its denominator is zero."
+}

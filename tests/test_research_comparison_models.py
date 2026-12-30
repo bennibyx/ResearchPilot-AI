@@ -8,6 +8,7 @@ from researchpilot.rag.citation_resolver import ResolvedCitation
 from researchpilot.research.models import (
     ComparisonObservation,
     ComparisonObservationDraft,
+    ExtractionRejection,
     PaperComparison,
     PaperComparisonDraft,
     PaperEvidenceCoverage,
@@ -364,3 +365,50 @@ def test_comparison_draft_accepts_per_paper_coverage():
     )
 
     assert len(draft.paper_coverage) == 2
+
+
+def make_extraction_rejection(document_id="paper-a"):
+    return ExtractionRejection(
+        document_id=document_id,
+        dimension="results",
+        observation="[task]",
+        evidence_ids=["E1"],
+        reason="Placeholder observation rejected during extraction.",
+    )
+
+
+@pytest.mark.parametrize(
+    "model",
+    [PaperComparison, PaperComparisonDraft],
+)
+def test_comparison_models_preserve_extraction_rejections(model):
+    rejection = make_extraction_rejection()
+
+    comparison = model(
+        document_ids=["paper-a", "paper-b"],
+        extraction_rejections=[rejection],
+    )
+
+    serialized = comparison.model_dump()
+
+    assert len(comparison.extraction_rejections) == 1
+    assert serialized["extraction_rejections"][0]["document_id"] == "paper-a"
+    assert serialized["extraction_rejections"][0]["reason"] == (
+        "Placeholder observation rejected during extraction."
+    )
+
+
+@pytest.mark.parametrize(
+    "model",
+    [PaperComparison, PaperComparisonDraft],
+)
+def test_comparison_models_reject_extraction_rejections_from_unselected_papers(
+    model,
+):
+    with pytest.raises(ValidationError, match="selected papers"):
+        model(
+            document_ids=["paper-a", "paper-b"],
+            extraction_rejections=[
+                make_extraction_rejection("paper-c")
+            ],
+        )

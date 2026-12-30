@@ -6,6 +6,7 @@ from researchpilot.rag.context import AssembledContext, EvidenceItem
 from researchpilot.research.comparison import PaperComparisonPipeline
 from researchpilot.research.models import (
     ComparisonObservationDraft,
+    ExtractionRejection,
     NumericObservationRejection,
     PaperComparison,
     PaperComparisonDraft,
@@ -455,3 +456,32 @@ def test_pipeline_preserves_numeric_rejection_diagnostics():
     legacy_result = PaperComparison.model_validate(legacy_data)
 
     assert legacy_result.numeric_rejections == []
+
+
+def test_pipeline_preserves_extraction_rejection_diagnostics():
+    rejection = ExtractionRejection(
+        document_id="paper-a",
+        dimension="dataset",
+        observation="The paper uses an unsupported dataset.",
+        evidence_ids=["E1"],
+        reason="The observation was rejected as a placeholder.",
+    )
+    draft = make_draft().model_copy(
+        update={"extraction_rejections": [rejection]}
+    )
+
+    result = PaperComparisonPipeline(
+        FakeComparisonProvider(draft)
+    ).run(make_context(), ["paper-a", "paper-b"])
+
+    assert result.extraction_rejections == [rejection]
+
+    serialized = result.model_dump(mode="json")
+    assert serialized["extraction_rejections"][0]["document_id"] == "paper-a"
+    assert serialized["extraction_rejections"][0]["evidence_ids"] == ["E1"]
+
+    # Older reports without this field must remain loadable.
+    legacy_data = dict(serialized)
+    legacy_data.pop("extraction_rejections")
+    legacy_result = PaperComparison.model_validate(legacy_data)
+    assert legacy_result.extraction_rejections == []

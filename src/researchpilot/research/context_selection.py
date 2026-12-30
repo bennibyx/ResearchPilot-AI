@@ -1,4 +1,4 @@
-"""Coverage-aware ordering of research evidence candidates."""
+"""Retrieval-query-diversity ordering of research candidates."""
 
 from collections.abc import Sequence
 
@@ -10,12 +10,17 @@ def prioritize_candidates(
     candidates: Sequence[RetrievedCandidate],
     document_ids: Sequence[str],
 ) -> list[RetrievedCandidate]:
-    """Order candidates to maximize research-dimension coverage per paper.
+    """Order candidates to diversify retrieval-query provenance per paper.
+
+    Candidate matches record which dimension queries retrieved a passage.
+    They do not establish that the passage semantically supports those
+    dimensions. Semantic relevance must be assessed separately.
 
     Candidates are reordered, never modified or discarded.
 
     Selection priority:
-    1. Number of currently uncovered required dimensions covered.
+
+    1. Number of currently unmatched required-dimension query labels.
     2. Best original retrieval rank.
     3. Original candidate order.
     """
@@ -49,20 +54,20 @@ def prioritize_candidates(
             if candidate.chunk.document_id == document_id
         ]
 
-        covered_dimensions: set[str] = set()
+        seen_query_dimensions: set[str] = set()
 
         while remaining:
             def priority(item):
                 original_index, candidate = item
 
-                candidate_dimensions = {
+                candidate_query_dimensions = {
                     match.dimension
                     for match in candidate.matches
                     if match.dimension in REQUIRED_COMPARISON_DIMENSIONS
                 }
 
-                newly_covered = (
-                    candidate_dimensions - covered_dimensions
+                new_query_dimensions = (
+                    candidate_query_dimensions - seen_query_dimensions
                 )
 
                 best_rank = min(
@@ -71,7 +76,7 @@ def prioritize_candidates(
                 )
 
                 return (
-                    -len(newly_covered),
+                    -len(new_query_dimensions),
                     best_rank,
                     original_index,
                 )
@@ -82,7 +87,7 @@ def prioritize_candidates(
             candidate = selected[1]
             ordered.append(candidate)
 
-            covered_dimensions.update(
+            seen_query_dimensions.update(
                 match.dimension
                 for match in candidate.matches
                 if match.dimension in REQUIRED_COMPARISON_DIMENSIONS

@@ -17,6 +17,10 @@ from researchpilot.research.semantic_verification import (
     SemanticVerificationRequest,
 )
 from researchpilot.research.semantic_provider import SemanticVerifier
+from researchpilot.research.evidence_entailment import (
+    EvidenceEntailmentChecker,
+    EvidenceEntailmentResult,
+)
 
 
 def _normalize_evidence_quote(text: str) -> str:
@@ -25,7 +29,7 @@ def _normalize_evidence_quote(text: str) -> str:
 
     # Join words split by a PDF line-break hyphen.
     normalized = re.sub(
-        r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=\w)",
+        r"(?<=\w)-\\?[ \t]*\r?\n[ \t]*(?=\w)",
         "",
         normalized,
     )
@@ -152,7 +156,33 @@ Rules:
 
 11. Be concise and explain the evidence-based reason for your verdict.
 
-12. Evidence quotation requirements:
+12. Source attribution requirements:
+    - For claims about the selected paper's own methods, experiments,
+      datasets, metrics, results, or acknowledged limitations, determine
+      whether the exact quoted passage describes work performed or reported
+      by the authors of the selected paper.
+    - Set source_role to own_work only when the passage clearly describes
+      the selected paper's own work or findings.
+    - Set source_role to prior_work when it describes another study,
+      baseline, cited method, or earlier result.
+    - Set source_role to background when it gives general context or
+      established information without attributing it to the selected paper.
+    - Set source_role to unclear when authorship or attribution cannot
+      be determined from the supplied passage and its local context.
+    - Do not use a section title alone to determine source_role. Section
+      metadata can be inaccurate, and a References-labelled passage may
+      contain the paper's own experimental description.
+    - A passage classified as prior_work, background, or unclear must not
+      independently support or contradict a claim about the selected
+      paper's own work. Such an assessment must be treated as
+      insufficient_evidence.
+    - Apply attribution to the exact quoted passage, not merely the
+      surrounding topic. A passage may discuss prior work and then state
+      the selected paper's own contribution; classify the quoted statement.
+    - For cross-paper claims, classify attribution relative to the document
+      identified by the cited evidence.
+
+13. Evidence quotation requirements:
     - CRITICAL: evidence_quote must be copied from the evidence passage,
       NOT rewritten from the claim or generated from memory.
     - The quotation must be one continuous substring copied
@@ -221,6 +251,12 @@ class SemanticAspectAssessment(BaseModel):
     reason: str = Field(min_length=1)
     evidence_id: str | None
     evidence_quote: str | None
+    source_role: Literal[
+        "own_work",
+        "prior_work",
+        "background",
+        "unclear",
+    ]
 
 
 class SemanticVerificationLLMResponse(BaseModel):
@@ -242,6 +278,8 @@ class OllamaSemanticVerifier:
         model: str,
         opener: Callable[..., Any] = urlopen,
         timeout: float = 120.0,
+        entailment_checker: EvidenceEntailmentChecker | None = None,
+        require_entailment_checker: bool = False,
     ) -> None:
         if not isinstance(base_url, str) or not base_url.strip():
             raise ValueError("Ollama base URL cannot be empty")
@@ -256,6 +294,12 @@ class OllamaSemanticVerifier:
         self.model = model.strip()
         self.opener = opener
         self.timeout = timeout
+        if entailment_checker is not None and not callable(
+            getattr(entailment_checker, 'check', None)
+        ):
+            raise ValueError('Entailment checker must provide check()')
+        self.entailment_checker = entailment_checker
+        self.require_entailment_checker = require_entailment_checker
 
     @classmethod
     def from_environment(cls) -> "OllamaSemanticVerifier":
@@ -288,6 +332,7 @@ class OllamaSemanticVerifier:
         return cls(
             base_url=normalized_url,
             model=model,
+            require_entailment_checker=True,
         )
 
     @staticmethod
@@ -361,6 +406,13 @@ class OllamaSemanticVerifier:
             "Do not use outside knowledge, infer missing details, or treat "
             "topical similarity as support. "
             "Do not invent facts, numbers, or claim aspects. "
+            "For every anchored aspect, classify the quoted passage's "
+            "source_role as own_work, prior_work, background, or unclear. "
+            "Use own_work only when the quotation clearly describes the "
+            "selected paper's own work. A References section label alone "
+            "does not determine attribution. Do not treat prior-work or "
+            "background passages as evidence for the selected paper's own "
+            "experiments or results. "
             "Return a non-empty aspects list and a concise overall explanation "
             "in the required JSON format. Python will derive the overall "
             "verdict from your individual aspect assessments."
@@ -478,8 +530,11 @@ class OllamaSemanticVerifier:
 
             assessed_aspects = []
             downgraded_limitation_aspects = []
+            downgraded_attribution_aspects = []
+            downgraded_entailment_aspects = []
             for aspect in verdict.aspects:
                 downgrade_limitation = False
+                downgrade_attribution = False
                 if aspect.assessment in {"supported", "contradicted"}:
                     if not aspect.evidence_id or not aspect.evidence_quote:
                         raise ValueError(
@@ -507,14 +562,64 @@ class OllamaSemanticVerifier:
                             f"Rejected quotation: {aspect.evidence_quote!r}. "
                             f"Evidence preview: {passage[:500]!r}"
                         )
+                    downgrade_attribution = aspect.source_role != "own_work"
+                    if downgrade_attribution:
+                        downgraded_attribution_aspects.append(
+                            (aspect.claim_aspect, aspect.source_role)
+                        )
+                        aspect = aspect.model_copy(update={
+                            "assessment": "insufficient_evidence",
+                            "reason": (
+                                aspect.reason
+                                + " Downgraded because the quoted passage "
+                                "was not confidently attributed to the "
+                                "selected paper's own work "
+                                f"(source_role={aspect.source_role})."
+                            ),
+                            "evidence_id": None,
+                            "evidence_quote": None,
+                        })
+
                     downgrade_limitation = (
-                        aspect.assessment == "supported"
+                        not downgrade_attribution
+                        and aspect.assessment == "supported"
                         and request.dimension == "limitations"
                         and not _has_limitation_evidence_signal(
                             aspect.evidence_quote
                         )
                     )
+
                     if aspect.assessment == "supported":
+                        original_assertions = _semantic_numeric_assertions(
+                            request.observation_text
+                        )
+                        aspect_assertions = _semantic_numeric_assertions(
+                            aspect.claim_aspect
+                        )
+
+                        invented_assertions = []
+                        for value, aspect_context in aspect_assertions:
+                            matching_contexts = {
+                                context
+                                for original_value, context in original_assertions
+                                if original_value == value
+                            }
+                            if not matching_contexts or (
+                                aspect_context is not None
+                                and aspect_context not in matching_contexts
+                            ):
+                                invented_assertions.append(
+                                    (value, aspect_context)
+                                )
+
+                        if invented_assertions:
+                            raise ValueError(
+                                "Supported aspect introduces numerical "
+                                "assertions absent from the original "
+                                "observation: "
+                                f"{invented_assertions}"
+                            )
+
                         claim_assertions = _semantic_numeric_assertions(
                             aspect.claim_aspect
                         )
@@ -538,12 +643,18 @@ class OllamaSemanticVerifier:
                                 )
 
                         if unsupported_assertions:
-                            raise ValueError(
-                                "Supported numerical claim contains values "
-                                "or quantity contexts not established by its "
-                                "exact evidence quotation: "
-                                f"{unsupported_assertions}"
-                            )
+                            aspect = aspect.model_copy(update={
+                                "assessment": "insufficient_evidence",
+                                "reason": (
+                                    aspect.reason
+                                    + " Downgraded because the exact evidence quotation "
+                                    "does not establish these numerical values or "
+                                    "their quantity contexts: "
+                                    f"{unsupported_assertions}."
+                                ),
+                                "evidence_id": None,
+                                "evidence_quote": None,
+                            })
 
                 if downgrade_limitation:
                     downgraded_limitation_aspects.append(
@@ -556,7 +667,55 @@ class OllamaSemanticVerifier:
                             + " Downgraded because the exact quotation "
                             "contains no explicit limitation-related signal."
                         ),
+                        "evidence_id": None,
+                        "evidence_quote": None,
                     })
+                if aspect.assessment == 'supported':
+                    checker_result = None
+                    checker_failure = None
+                    if self.entailment_checker is None:
+                        if self.require_entailment_checker:
+                            checker_failure = (
+                                'No independent entailment checker is configured.'
+                            )
+                    else:
+                        try:
+                            checker_result = self.entailment_checker.check(
+                                aspect.claim_aspect,
+                                aspect.evidence_quote,
+                            )
+                            if not isinstance(
+                                checker_result, EvidenceEntailmentResult
+                            ):
+                                checker_failure = (
+                                    'Checker returned an invalid result type.'
+                                )
+                            elif checker_result.label != 'entailment':
+                                checker_failure = (
+                                    f'Independent check returned '
+                                    f'{checker_result.label}: '
+                                    f'{checker_result.explanation}'
+                                )
+                        except Exception as exc:
+                            checker_failure = (
+                                f'Independent entailment check failed: {exc}'
+                            )
+                    if checker_failure is not None:
+                        downgraded_entailment_aspects.append(
+                            (aspect.claim_aspect, checker_failure)
+                        )
+                        aspect = aspect.model_copy(update={
+                            'assessment': 'insufficient_evidence',
+                            'reason': (
+                                aspect.reason
+                                + ' Downgraded because independent '
+                                'claim-to-evidence verification did not '
+                                'confirm entailment. '
+                                + checker_failure
+                            ),
+                            'evidence_id': None,
+                            'evidence_quote': None,
+                        })
                 assessed_aspects.append(aspect)
 
             supported_aspects = [
@@ -589,6 +748,27 @@ class OllamaSemanticVerifier:
                 outcome = "insufficient_evidence"
 
             explanation = verdict.explanation
+            if downgraded_attribution_aspects:
+                claims = "; ".join(
+                    f"{claim} ({role})"
+                    for claim, role in downgraded_attribution_aspects
+                )
+                explanation = (
+                    explanation
+                    + " The following aspect(s) were downgraded to "
+                    "insufficient evidence because their quotations were "
+                    "not clearly attributable to the selected paper's own "
+                    f"work: {claims}."
+                )
+            if downgraded_entailment_aspects:
+                explanation += (
+                    ' Independent entailment verification downgraded '
+                    'the following aspect(s) to insufficient evidence: '
+                    + '; '.join(
+                        f'{claim} ({reason})'
+                        for claim, reason in downgraded_entailment_aspects
+                    )
+                )
             if downgraded_limitation_aspects:
                 claims = "; ".join(downgraded_limitation_aspects)
                 explanation = (
@@ -674,7 +854,11 @@ class OllamaSemanticVerifier:
                 "If you cannot provide an exact quotation, reassess the "
                 "aspect as insufficient_evidence instead of inventing one. "
                 "Include the supplied Evidence ID. For insufficient_evidence, "
-                "both anchor fields must be null.\n"
+                "both anchor fields must be null. Every aspect must also "
+                "include source_role: own_work, prior_work, background, or "
+                "unclear. Use own_work only when the quotation clearly "
+                "describes the selected paper's own work. If source_role is "
+                "not own_work, classify the aspect as insufficient_evidence.\n"
                 "Return corrected JSON matching the required schema."
             )
 

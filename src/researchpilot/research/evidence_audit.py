@@ -6,24 +6,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from researchpilot.retrieval.section_metadata import is_reference_section
-
-from researchpilot.research.models import (
-    ComparisonDimension,
-    PaperComparison,
-)
+from researchpilot.research.models import ComparisonDimension, PaperComparison
 
 
 AuditSeverity = Literal["warning", "error"]
-
-AuditStatus = Literal[
-    "review_required",
-    "no_heuristic_flags",
-]
+AuditStatus = Literal["review_required", "no_heuristic_flags"]
 
 
 class EvidenceAuditFinding(BaseModel):
-    """One potential evidence-quality issue requiring attention."""
-
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     observation_index: int = Field(ge=1)
@@ -37,45 +27,48 @@ class EvidenceAuditFinding(BaseModel):
 
 
 class EvidenceAuditReport(BaseModel):
-    """Machine-readable results of deterministic evidence checks."""
-
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     observation_count: int = Field(ge=0)
     finding_count: int = Field(ge=0)
     status: AuditStatus
     semantic_support: Literal["not_verified"] = "not_verified"
-    findings: list[EvidenceAuditFinding] = Field(
-        default_factory=list
-    )
+    findings: list[EvidenceAuditFinding] = Field(default_factory=list)
 
-
-_REFERENCE_SECTION_NAMES = {
-    "references",
-    "bibliography",
-    "works cited",
-    "literature cited",
-}
 
 _LIMITATION_SIGNALS = re.compile(
-    r"\b("
-    r"limitation|limitations|"
-    r"future work|future research|"
-    r"we leave|"
-    r"does not address|do not address|"
-    r"cannot|unable to|"
-    r"challenge|challenges|"
-    r"drawback|drawbacks|"
-    r"shortcoming|shortcomings|"
-    r"constraint|constraints"
-    r")\b",
+    r"\b(limitation|limitations|future work|future research|we leave|"
+    r"does not address|do not address|cannot|unable to|challenge|"
+    r"challenges|drawback|drawbacks|shortcoming|shortcomings|"
+    r"constraint|constraints)\b",
+    flags=re.IGNORECASE,
+)
+
+# These patterns intentionally detect only explicit model-scale language.
+# They are review signals, not a general-purpose experiment classifier.
+_LARGE_MODEL_SIGNAL = re.compile(
+    r"\b(?:longformer[- ]large|large[- ](?:scale )?model|large model)\b",
+    flags=re.IGNORECASE,
+)
+_SMALL_MODEL_SIGNAL = re.compile(
+    r"\b(?:small[- ](?:scale )?model|small model)\b",
     flags=re.IGNORECASE,
 )
 
 
-def audit_comparison(
-    comparison: PaperComparison,
-) -> EvidenceAuditReport:
+def _model_scale(text: str) -> str | None:
+    """Return an explicit model-scale signal, if one is present."""
+
+    has_large = bool(_LARGE_MODEL_SIGNAL.search(text))
+    has_small = bool(_SMALL_MODEL_SIGNAL.search(text))
+
+    # Ambiguous passages are not used to raise this warning.
+    if has_large == has_small:
+        return None
+    return "large" if has_large else "small"
+
+
+def audit_comparison(comparison: PaperComparison) -> EvidenceAuditReport:
     """Flag suspicious citation patterns without rewriting observations."""
 
     if not isinstance(comparison, PaperComparison):
@@ -99,9 +92,8 @@ def audit_comparison(
                         flag_code="reference_section_citation",
                         severity="warning",
                         message=(
-                            "The citation comes from a reference or "
-                            "bibliography section. Verify that this "
-                            "passage supports the observation."
+                            "Citation metadata identifies a reference section; "
+                            "review the passage before relying on it."
                         ),
                     )
                 )
@@ -116,10 +108,7 @@ def audit_comparison(
                         page_number=citation.page_number,
                         flag_code="empty_evidence_text",
                         severity="error",
-                        message=(
-                            "The resolved citation contains no evidence "
-                            "text."
-                        ),
+                        message="The cited evidence passage is empty.",
                     )
                 )
 
@@ -137,9 +126,46 @@ def audit_comparison(
                         flag_code="limitation_signal_not_found",
                         severity="warning",
                         message=(
-                            "The cited passage contains no recognized "
-                            "limitation-related language. Manually "
-                            "check whether it supports this claim."
+                            "The cited passage contains no explicit limitation "
+                            "or future-work signal."
+                        ),
+                    )
+                )
+
+        # A single observation should not silently merge evidence from
+        # explicitly different model scales. This warning requires the
+        # conflicting signals to occur in separate cited passages.
+        large_citations = [
+            citation
+            for citation in observation.citations
+            if _model_scale(citation.text) == "large"
+        ]
+        small_citations = [
+            citation
+            for citation in observation.citations
+            if _model_scale(citation.text) == "small"
+        ]
+
+        if large_citations and small_citations:
+            large_ids = ", ".join(
+                dict.fromkeys(item.evidence_id for item in large_citations)
+            )
+            for citation in small_citations:
+                findings.append(
+                    EvidenceAuditFinding(
+                        observation_index=observation_index,
+                        dimension=observation.dimension,
+                        evidence_id=citation.evidence_id,
+                        document_id=citation.document_id,
+                        page_number=citation.page_number,
+                        flag_code="potential_cross_experiment_merge",
+                        severity="warning",
+                        message=(
+                            "This observation cites passages with conflicting "
+                            "explicit model scales. Small-model evidence "
+                            f"{citation.evidence_id} appears alongside "
+                            f"large-model evidence {large_ids}. Review whether "
+                            "these passages describe separate experiments."
                         ),
                     )
                 )

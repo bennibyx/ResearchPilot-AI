@@ -4,6 +4,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
+
+from researchpilot.research.evidence_entailment import EvidenceEntailmentResult
 from pydantic import ValidationError
 
 from researchpilot.research.ollama_semantic_verifier import (
@@ -75,9 +77,11 @@ def make_verdict(**overrides):
         if aspect["assessment"] in {"supported", "contradicted"}:
             aspect.setdefault("evidence_id", "E1")
             aspect.setdefault("evidence_quote", "Evidence passage 1.")
+            aspect.setdefault("source_role", "own_work")
         else:
             aspect.setdefault("evidence_id", None)
             aspect.setdefault("evidence_quote", None)
+            aspect.setdefault("source_role", "unclear")
 
     return SemanticVerificationLLMResponse(**values)
 
@@ -99,13 +103,19 @@ def make_opener(*contents):
     )
 
 
-def make_verifier(opener=None):
+def make_verifier(
+    opener=None,
+    entailment_checker=None,
+    require_entailment_checker=False,
+):
     return OllamaSemanticVerifier(
         base_url="http://localhost:11434",
         model="qwen3:1.7b",
         opener=opener or make_opener(
             make_verdict().model_dump_json()
         ),
+        entailment_checker=entailment_checker,
+        require_entailment_checker=require_entailment_checker,
     )
 
 
@@ -506,15 +516,14 @@ def test_verifier_does_not_accept_unsupported_numeric_claim():
     )
 
     opener = make_opener(
-        invalid_supported_verdict.model_dump_json(),
-        corrected_verdict.model_dump_json(),
+        invalid_supported_verdict.model_dump_json()
     )
 
     result = make_verifier(opener).verify(request)
 
     assert result.outcome == "insufficient_evidence"
     assert result.supported_aspects == []
-    assert len(opener.calls) == 2
+    assert len(opener.calls) == 1
 
 
 def test_verifier_rejects_numeric_value_with_mismatched_unit_context():
@@ -555,15 +564,14 @@ def test_verifier_rejects_numeric_value_with_mismatched_unit_context():
     )
 
     opener = make_opener(
-        invalid_supported_verdict.model_dump_json(),
-        corrected_verdict.model_dump_json(),
+        invalid_supported_verdict.model_dump_json()
     )
 
     result = make_verifier(opener).verify(request)
 
     assert result.outcome == "insufficient_evidence"
     assert result.supported_aspects == []
-    assert len(opener.calls) == 2
+    assert len(opener.calls) == 1
 
 
 def test_verifier_rejects_unrelated_exact_quote_for_limitation_claim():
@@ -800,6 +808,16 @@ def test_insufficient_evidence_does_not_require_an_anchor():
         ("we train each configuration for 150K steps", "We train each configuration for 150K steps", True),
         ("global attention\nmechanisms", "global attention mechanisms", True),
         ("answer extrac-\ntion", "answer extraction", True),
+        (
+            "model-" + chr(92) + "\ning sequence-to-sequence",
+            "modeling sequence-to-sequence",
+            True,
+        ),
+        (
+            "answer extrac-" + chr(92) + "\ntion",
+            "answer extraction",
+            True,
+        ),
         (
             "global attention mechanisms",
             "global attention invented mechanisms",
@@ -1062,3 +1080,382 @@ def test_verifier_retries_when_v7_compound_claim_is_not_decomposed():
     ]
     assert result.unsupported_aspects == []
     assert len(opener.calls) == 2
+
+def test_verifier_downgrades_prior_work_evidence_for_paper_specific_claim():
+    passage = (
+        "Earlier work by Beltagy et al. used a sliding window "
+        "attention mechanism."
+    )
+    request = make_request().model_copy(update={
+        "observation_text": "The selected paper introduced sliding window attention.",
+        "evidence": [
+            make_request().evidence[0].model_copy(update={"text": passage})
+        ],
+    })
+    verdict = make_verdict(
+        explanation="The passage describes an earlier study.",
+        aspects=[
+            {
+                "claim_aspect": "The selected paper introduced sliding window attention.",
+                "assessment": "supported",
+                "reason": "The passage mentions sliding window attention.",
+                "evidence_id": "E1",
+                "evidence_quote": "Earlier work by Beltagy et al. used a sliding window attention mechanism.",
+                "source_role": "prior_work",
+            }
+        ],
+    )
+    result = make_verifier(make_opener(verdict.model_dump_json())).verify(request)
+
+    assert result.outcome == "insufficient_evidence"
+    assert result.supported_aspects == []
+    assert result.insufficient_aspects == [
+        "The selected paper introduced sliding window attention."
+    ]
+    assert "not clearly attributable" in result.explanation
+
+
+def test_verifier_accepts_own_work_even_when_section_metadata_says_references():
+    request = make_request().model_copy(update={
+        "evidence": [
+            make_request().evidence[0].model_copy(update={
+                "section_title": "References",
+                "text": (
+                    "We trained the Longformer-large with the best "
+                    "configuration once and submitted its output to the leaderboard."
+                ),
+            })
+        ],
+    })
+    quote = (
+        "We trained the Longformer-large with the best "
+        "configuration once and submitted its output to the leaderboard."
+    )
+    verdict = make_verdict(
+        aspects=[
+            {
+                "claim_aspect": "The authors trained Longformer-large and submitted its output to the leaderboard.",
+                "assessment": "supported",
+                "reason": "The authors explicitly describe their experiment.",
+                "evidence_id": "E1",
+                "evidence_quote": quote,
+                "source_role": "own_work",
+            }
+        ],
+    )
+    result = make_verifier(make_opener(verdict.model_dump_json())).verify(request)
+
+    assert result.outcome == "supported"
+    assert result.supported_aspects == [
+        "The authors trained Longformer-large and submitted its output to the leaderboard."
+    ]
+
+
+def test_verifier_rejects_numeric_aspect_absent_from_original_claim():
+    request = make_request()
+    passage = "The model was trained on text8 for 150K steps."
+
+    evidence = request.evidence[0].model_copy(
+        update={"text": passage}
+    )
+    request = request.model_copy(update={
+        "dimension": "experimental_setup",
+        "observation_text": "The experiment used text8.",
+        "evidence": [evidence],
+    })
+
+    invalid = make_verdict(aspects=[
+        {
+            "claim_aspect": "The experiment used text8.",
+            "assessment": "supported",
+            "reason": "The passage identifies text8.",
+            "evidence_id": "E1",
+            "evidence_quote": "trained on text8",
+        },
+        {
+            "claim_aspect": "The experiment ran for 150K steps.",
+            "assessment": "supported",
+            "reason": "The passage identifies 150K steps.",
+            "evidence_id": "E1",
+            "evidence_quote": "for 150K steps",
+        },
+    ])
+
+    corrected = make_verdict(aspects=[{
+        "claim_aspect": "The experiment used text8.",
+        "assessment": "supported",
+        "reason": "The passage identifies text8.",
+        "evidence_id": "E1",
+        "evidence_quote": "trained on text8",
+    }])
+
+    opener = make_opener(
+        invalid.model_dump_json(),
+        corrected.model_dump_json(),
+    )
+
+    result = make_verifier(opener).verify(request)
+
+    assert result.outcome == "supported"
+    assert result.supported_aspects == [
+        "The experiment used text8."
+    ]
+    assert len(opener.calls) == 2
+
+
+def test_verifier_downgrades_only_numeric_aspect_missing_from_quote():
+    request = make_request()
+    evidence = request.evidence[0].model_copy(update={
+        "text": "We ran our experiments on 32GB V100 GPUs."
+    })
+    request = request.model_copy(update={
+        "dimension": "experimental_setup",
+        "observation_text": (
+            "The experiments ran on 32GB V100 GPUs, "
+            "and training lasted 150K steps."
+        ),
+        "evidence": [evidence],
+    })
+
+    verdict = make_verdict(aspects=[
+        {
+            "claim_aspect": "The experiments ran on 32GB V100 GPUs.",
+            "assessment": "supported",
+            "reason": "The quotation directly states the GPU configuration.",
+            "evidence_id": evidence.evidence_id,
+            "evidence_quote": evidence.text,
+            "source_role": "own_work",
+        },
+        {
+            "claim_aspect": "Training lasted 150K steps.",
+            "assessment": "supported",
+            "reason": "The original observation mentions 150K steps.",
+            "evidence_id": evidence.evidence_id,
+            "evidence_quote": evidence.text,
+            "source_role": "own_work",
+        },
+    ])
+
+    opener = make_opener(verdict.model_dump_json())
+    result = make_verifier(opener).verify(request)
+
+    assert result.outcome == "partially_supported"
+    assert result.supported_aspects == [
+        "The experiments ran on 32GB V100 GPUs."
+    ]
+    assert result.insufficient_aspects == [
+        "Training lasted 150K steps."
+    ]
+    assert len(opener.calls) == 1
+
+
+def test_verifier_does_not_accept_unrelated_methodology_evidence():
+    request = make_request()
+
+    claim = (
+        "The paper proposes a hybrid neural network architecture "
+        "combining convolutional layers with attention mechanisms."
+    )
+    passage = (
+        "Longformer outperforms the RoBERTa baseline on WikiHop "
+        "and Hyperpartisan, with smaller improvements on other tasks."
+    )
+
+    evidence = request.evidence[0].model_copy(
+        update={"text": passage}
+    )
+    request = request.model_copy(update={
+        "dimension": "methodology",
+        "observation_text": claim,
+        "evidence": [evidence],
+    })
+
+    false_positive = make_verdict(aspects=[{
+        "claim_aspect": claim,
+        "assessment": "supported",
+        "reason": "The results demonstrate the proposed architecture.",
+        "evidence_id": evidence.evidence_id,
+        "evidence_quote": passage,
+    }])
+
+    opener = make_opener(false_positive.model_dump_json())
+    checker = SimpleNamespace(
+        check=lambda claim, quote: EvidenceEntailmentResult(
+            label="neutral",
+            explanation=(
+                "The results passage does not establish "
+                "the architecture claim."
+            ),
+        )
+    )
+
+    verifier = OllamaSemanticVerifier(
+        base_url="http://localhost:11434",
+        model="qwen3:1.7b",
+        opener=opener,
+        entailment_checker=checker,
+    )
+    result = verifier.verify(request)
+
+    assert result.outcome == "insufficient_evidence"
+    assert result.supported_aspects == []
+    assert claim in result.insufficient_aspects
+
+    request = make_request()
+
+    claim = (
+        "The paper proposes a hybrid neural network architecture "
+        "combining convolutional layers with attention mechanisms."
+    )
+    passage = (
+        "Longformer outperforms the RoBERTa baseline on WikiHop "
+        "and Hyperpartisan, with smaller improvements on other tasks."
+    )
+
+    evidence = request.evidence[0].model_copy(
+        update={"text": passage}
+    )
+    request = request.model_copy(update={
+        "dimension": "methodology",
+        "observation_text": claim,
+        "evidence": [evidence],
+    })
+
+    false_positive = make_verdict(aspects=[{
+        "claim_aspect": claim,
+        "assessment": "supported",
+        "reason": "The results demonstrate the proposed architecture.",
+        "evidence_id": evidence.evidence_id,
+        "evidence_quote": passage,
+    }])
+
+    opener = make_opener(false_positive.model_dump_json())
+    checker = SimpleNamespace(
+        check=lambda claim, quote: EvidenceEntailmentResult(
+            label="neutral",
+            explanation="The results passage does not establish the architecture claim.",
+        )
+    )
+    verifier = OllamaSemanticVerifier(
+        base_url="http://localhost:11434",
+        model="qwen3:1.7b",
+        opener=opener,
+        entailment_checker=checker,
+    )
+    result = verifier.verify(request)
+
+    assert result.outcome == "insufficient_evidence"
+    assert result.supported_aspects == []
+    assert claim in result.insufficient_aspects
+    assert claim in result.insufficient_aspects
+
+
+@pytest.mark.parametrize(
+    ("label", "expected_assessment"),
+    [
+        ("entailment", "supported"),
+        ("neutral", "insufficient_evidence"),
+        ("contradiction", "insufficient_evidence"),
+        ("error", "insufficient_evidence"),
+    ],
+)
+def test_entailment_checker_controls_supported_assessment(
+    label,
+    expected_assessment,
+):
+    request = make_request()
+    verdict = make_verdict()
+    opener = make_opener(verdict.model_dump_json())
+
+    checker = SimpleNamespace(
+        check=lambda claim, quote: EvidenceEntailmentResult(
+            label=label,
+            explanation=f"Test checker result: {label}.",
+        )
+    )
+
+    result = make_verifier(
+        opener=opener,
+        entailment_checker=checker,
+    ).verify(request)
+
+    if expected_assessment == "supported":
+        assert result.outcome == "supported"
+        assert result.supported_aspects == [
+            verdict.aspects[0].claim_aspect
+        ]
+    else:
+        assert result.outcome == "insufficient_evidence"
+        assert result.supported_aspects == []
+        assert verdict.aspects[0].claim_aspect in result.insufficient_aspects
+
+
+def test_entailment_checker_exception_fails_closed():
+    request = make_request()
+    opener = make_opener(make_verdict().model_dump_json())
+
+    def failing_check(claim, quote):
+        raise RuntimeError("Checker unavailable")
+
+    checker = SimpleNamespace(check=failing_check)
+
+    result = make_verifier(
+        opener=opener,
+        entailment_checker=checker,
+    ).verify(request)
+
+    assert result.outcome == "insufficient_evidence"
+    assert result.supported_aspects == []
+    assert "Checker unavailable" in result.explanation
+
+
+def test_entailment_checker_invalid_result_fails_closed():
+    request = make_request()
+    opener = make_opener(make_verdict().model_dump_json())
+
+    checker = SimpleNamespace(
+        check=lambda claim, quote: {"label": "entailment"}
+    )
+
+    result = make_verifier(
+        opener=opener,
+        entailment_checker=checker,
+    ).verify(request)
+
+    assert result.outcome == "insufficient_evidence"
+    assert result.supported_aspects == []
+    assert "invalid result type" in result.explanation
+
+
+def test_strict_mode_without_checker_fails_closed():
+    request = make_request()
+    opener = make_opener(make_verdict().model_dump_json())
+
+    result = make_verifier(
+        opener=opener,
+        require_entailment_checker=True,
+    ).verify(request)
+
+    assert result.outcome == "insufficient_evidence"
+    assert result.supported_aspects == []
+    assert "No independent entailment checker is configured." in result.explanation
+
+
+def test_non_strict_mode_without_checker_preserves_legacy_behavior():
+    request = make_request()
+    opener = make_opener(make_verdict().model_dump_json())
+
+    result = make_verifier(opener=opener).verify(request)
+
+    assert result.outcome == "supported"
+    assert len(result.supported_aspects) == 1
+
+
+def test_from_environment_enables_strict_mode(monkeypatch):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3:1.7b")
+
+    verifier = OllamaSemanticVerifier.from_environment()
+
+    assert verifier.require_entailment_checker is True
+    assert verifier.entailment_checker is None

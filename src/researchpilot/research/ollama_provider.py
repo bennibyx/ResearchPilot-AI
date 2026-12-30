@@ -5,7 +5,7 @@ import re
 import os
 from urllib.parse import urlparse
 from typing import Any
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from openai import OpenAI
 from pydantic import ValidationError
@@ -17,6 +17,7 @@ from researchpilot.research.models import (
     ComparisonCitationDraft,
     PaperComparisonDraft,
     NumericObservationRejection,
+    ExtractionRejection,
     PaperComparisonLLMResponse,
     PaperEvidenceCoverage,
 )
@@ -24,10 +25,11 @@ from researchpilot.research.models import (
 
 @dataclass(frozen=True)
 class PaperExtractionResult:
-    """Validated paper observations and application-owned rejection diagnostics."""
+    """Validated observations and application-owned rejection diagnostics."""
 
     response: PaperComparisonLLMResponse
     numeric_rejections: list[NumericObservationRejection]
+    extraction_rejections: list[ExtractionRejection] = field(default_factory=list)
 
 
 
@@ -62,8 +64,19 @@ CORE RULES
 6. Use reported_fact for directly stated or faithfully paraphrased facts.
 7. Use inferred_observation only for a clearly reasoned inference.
 8. Keep observations specific, concise, and independently verifiable.
-9. Prefer multiple atomic observations over one observation combining
-   unrelated claims.
+9. Every observation MUST express one independently testable
+   factual assertion. Atomicity is mandatory, not optional.
+   - When evidence supports multiple independently testable facts,
+     create separate observations for those facts.
+   - Do not combine facts requiring independent evidence verification,
+     even when they belong to the same dimension.
+   - Keep distinct datasets, tasks, experimental configurations,
+     model variants, and metric-result pairs separate when combining
+     them would obscure their meaning.
+   - Do not combine research objectives, proposed methodologies,
+     experimental setups, and experimental findings into one observation.
+   - Every citation must support the complete observation. A citation
+     supporting one part does not establish the remaining parts.
 10. Do not transfer facts from another paper.
 11. Do not claim that this paper improves, extends, or outperforms another
     paper unless the supplied evidence explicitly establishes that claim.
@@ -186,6 +199,126 @@ DIMENSION_ALIASES = {
 }
 
 
+_PLACEHOLDER_PATTERN = re.compile(
+    r"\[(?:"
+    r"specific\s+[^]]+|"
+    r"details\s+from\s+e\d+|"
+    r"insert\s+[^]]+|"
+    r"your\s+[^]]+|"
+    r"dataset\s*[a-z]\w*|"
+    r"task(?:\s*\d+)?|"
+    r"bleu[-_ ]?\d+|"
+    r"(?:small|large|limited|specific)\s+dataset(?:\s+size)?|"
+    r"model\s+complexity"
+    r")\]",
+    re.IGNORECASE,
+)
+
+
+def _contains_placeholder_observation(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    observations = payload.get("observations")
+    if not isinstance(observations, list):
+        return False
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("observation"), str)
+        and bool(_PLACEHOLDER_PATTERN.search(item["observation"]))
+        for item in observations
+    )
+
+
+def _sanitize_final_extraction_payload(
+    payload: Any,
+    document_id: str,
+) -> tuple[Any, list[ExtractionRejection]]:
+    """Conservatively remove conflicting and templated observations."""
+    if not isinstance(payload, dict):
+        return payload, []
+
+    observations = payload.get("observations")
+    insufficient = payload.get("insufficient_evidence_dimensions")
+    if not isinstance(observations, list) or not isinstance(insufficient, list):
+        return payload, []
+
+    observed_dimensions = {
+        item.get("dimension")
+        for item in observations
+        if isinstance(item, dict)
+        and isinstance(item.get("dimension"), str)
+    }
+    insufficient_dimensions = {
+        item for item in insufficient if isinstance(item, str)
+    }
+    conflicts = observed_dimensions & insufficient_dimensions
+
+    accepted = []
+    rejected = []
+    removed_dimensions = set(conflicts)
+
+    for item in observations:
+        if not isinstance(item, dict):
+            accepted.append(item)
+            continue
+
+        dimension = item.get("dimension")
+        observation = item.get("observation")
+        reason = None
+
+        if dimension in conflicts:
+            reason = (
+                "Observation excluded because its dimension was also "
+                "marked as having insufficient evidence."
+            )
+        elif (
+            isinstance(observation, str)
+            and _PLACEHOLDER_PATTERN.search(observation)
+        ):
+            reason = "Placeholder text is not an evidence-grounded finding."
+            if isinstance(dimension, str):
+                removed_dimensions.add(dimension)
+
+        if reason is None:
+            accepted.append(item)
+            continue
+
+        citations = item.get("citations", [])
+        evidence_ids = [
+            citation["evidence_id"]
+            for citation in citations
+            if isinstance(citation, dict)
+            and isinstance(citation.get("evidence_id"), str)
+        ] if isinstance(citations, list) else []
+
+        rejected.append(
+            ExtractionRejection(
+                document_id=document_id,
+                dimension=dimension if isinstance(dimension, str) else "other",
+                observation=observation if isinstance(observation, str) else repr(observation),
+                evidence_ids=evidence_ids,
+                reason=reason,
+            )
+        )
+
+    accepted_dimensions = {
+        item.get("dimension")
+        for item in accepted
+        if isinstance(item, dict)
+        and isinstance(item.get("dimension"), str)
+    }
+    updated_insufficient = (
+        insufficient_dimensions | (removed_dimensions - accepted_dimensions)
+    )
+
+    sanitized = dict(payload)
+    sanitized["observations"] = accepted
+    sanitized["insufficient_evidence_dimensions"] = sorted(
+        updated_insufficient
+    )
+    return sanitized, rejected
+
+
 def _normalize_dimension_aliases(payload: Any) -> Any:
     """Normalize known LLM dimension aliases without weakening validation."""
     if not isinstance(payload, dict):
@@ -259,6 +392,119 @@ def _validate_observation_provenance(
                 f"received {sorted(source_documents)}"
             )
 
+
+
+# Explicit model-scale signals used to detect possible experiment mixing.
+# These are deliberately narrow: ambiguous passages are ignored.
+_LARGE_MODEL_PATTERN = re.compile(
+    r"\b(?:longformer[- ]large|large[- ](?:scale )?model)\b",
+    re.IGNORECASE,
+)
+_SMALL_MODEL_PATTERN = re.compile(
+    r"\bsmall[- ](?:scale )?model\b",
+    re.IGNORECASE,
+)
+
+def _explicit_model_scale(text: str) -> str | None:
+    """Return an unambiguous explicit model-scale signal."""
+
+    large = bool(_LARGE_MODEL_PATTERN.search(text))
+    small = bool(_SMALL_MODEL_PATTERN.search(text))
+    if large == small:
+        return None
+    return "large" if large else "small"
+
+
+def _experimental_context_conflicts(
+    observation: Any,
+    evidence_texts: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    """Find cited passages with explicitly conflicting model scales."""
+
+    large_ids = []
+    small_ids = []
+
+    for citation in observation.citations:
+        text = evidence_texts.get(citation.evidence_id, "")
+        scale = _explicit_model_scale(text)
+        if scale == "large":
+            large_ids.append(citation.evidence_id)
+        elif scale == "small":
+            small_ids.append(citation.evidence_id)
+
+    return list(dict.fromkeys(large_ids)), list(dict.fromkeys(small_ids))
+
+
+def _validate_experimental_context_consistency(
+    response: PaperComparisonLLMResponse,
+    evidence_texts: dict[str, str],
+) -> None:
+    """Reject observations combining explicitly different model scales."""
+
+    for observation in response.observations:
+        large_ids, small_ids = _experimental_context_conflicts(
+            observation,
+            evidence_texts,
+        )
+        if large_ids and small_ids:
+            raise ValueError(
+                "Potential cross-experiment merge in dimension "
+                f"{observation.dimension!r}: cited passages describe "
+                f"large-model evidence {large_ids!r} and small-model "
+                f"evidence {small_ids!r}. Separate the experimental claims "
+                "and cite only evidence belonging to each experiment."
+            )
+
+
+def _experimental_context_retry_guidance(validation_error: str) -> str:
+    """Give the model targeted instructions after an experiment-scope error."""
+
+    if "Potential cross-experiment merge" not in validation_error:
+        return ""
+    return (
+        "\\nEXPERIMENTAL CONTEXT VALIDATION FAILURE: "
+        + validation_error
+        + "\\nDo not combine details from different model scales into one "
+        "experimental claim. Re-examine the cited passages. Split the claim "
+        "into separate observations only when each observation is directly "
+        "supported by its own cited evidence. If the evidence does not support "
+        "a clear, independently verifiable claim, omit it and mark the "
+        "dimension insufficient. Do not move numbers or configurations "
+        "between experiments."
+    )
+
+
+def _filter_experimental_context_observations(
+    response: PaperComparisonLLMResponse,
+    evidence_texts: dict[str, str],
+) -> PaperComparisonLLMResponse:
+    """Remove still-conflicted observations after the correction attempt."""
+
+    accepted = []
+    rejected_dimensions = set()
+
+    for observation in response.observations:
+        large_ids, small_ids = _experimental_context_conflicts(
+            observation,
+            evidence_texts,
+        )
+        if large_ids and small_ids:
+            rejected_dimensions.add(observation.dimension)
+        else:
+            accepted.append(observation)
+
+    observed_dimensions = {
+        observation.dimension for observation in accepted
+    }
+    insufficient = (
+        set(response.insufficient_evidence_dimensions)
+        | rejected_dimensions
+    ) - observed_dimensions
+
+    return PaperComparisonLLMResponse(
+        observations=accepted,
+        insufficient_evidence_dimensions=sorted(insufficient),
+    )
 
 
 _NUMERIC_TOKEN_PATTERN = re.compile(
@@ -513,10 +759,16 @@ class OllamaPaperComparisonProvider:
                 "DIMENSION-SPECIFIC RETRIEVAL GUIDANCE:\n"
                 + "\n".join(guidance_lines)
                 + "\nThese IDs are retrieval relevance hints, not proof. "
-                "Prioritize examining them for their corresponding dimensions, "
-                "but inspect all supplied passages. You may cite any supplied "
-                "passage from this paper if it directly supports the claim. "
-                "An empty match list does not prove that evidence is absent."
+                "A passage retrieved by a dimension query may be irrelevant "
+                "to that dimension. NEVER classify a passage as supporting "
+                "a dimension merely because its ID appears under that "
+                "dimension. Inspect the actual passage text and determine "
+                "whether it directly contains information about the dimension. "
+                "Prioritize examining the listed passages, but inspect all "
+                "supplied passages. You may cite any supplied passage from "
+                "this paper if it directly supports the specific claim. "
+                "Do not force a claim to fill a dimension. An empty match "
+                "list does not prove that evidence is absent."
             )
 
         messages = [
@@ -547,6 +799,7 @@ class OllamaPaperComparisonProvider:
             },
         ]
 
+        extraction_rejections = []
         for attempt in range(2):
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -582,6 +835,15 @@ class OllamaPaperComparisonProvider:
                     raise ValueError("The model returned an empty response")
 
                 parsed = _normalize_dimension_aliases(json.loads(content))
+                if attempt == 0 and _contains_placeholder_observation(parsed):
+                    raise ValueError(
+                        "Placeholder observation detected. Replace it "
+                        "with a supported claim or mark the dimension insufficient."
+                    )
+                if attempt == 1:
+                    parsed, extraction_rejections = (
+                        _sanitize_final_extraction_payload(parsed, document_id)
+                    )
                 model_response = PaperComparisonLLMResponse.model_validate(
                     parsed
                 )
@@ -595,6 +857,10 @@ class OllamaPaperComparisonProvider:
                     for item in paper_evidence
                 }
                 if attempt == 0:
+                    _validate_experimental_context_consistency(
+                        model_response,
+                        evidence_texts,
+                    )
                     _validate_numeric_claim_support(
                         model_response,
                         evidence_texts,
@@ -602,11 +868,18 @@ class OllamaPaperComparisonProvider:
                     return PaperExtractionResult(
                         response=model_response,
                         numeric_rejections=[],
+                        extraction_rejections=extraction_rejections,
                     )
 
+                context_filtered_response = (
+                    _filter_experimental_context_observations(
+                        model_response,
+                        evidence_texts,
+                    )
+                )
                 filtered_response, numeric_rejections = (
                     _filter_numeric_observations(
-                        model_response,
+                        context_filtered_response,
                         evidence_texts,
                         document_id,
                     )
@@ -614,6 +887,7 @@ class OllamaPaperComparisonProvider:
                 return PaperExtractionResult(
                     response=filtered_response,
                     numeric_rejections=numeric_rejections,
+                    extraction_rejections=extraction_rejections,
                 )
 
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
@@ -686,6 +960,7 @@ class OllamaPaperComparisonProvider:
                             "IDs, chunk IDs, or invented evidence IDs as citations. "
                             + conflict_guidance
                             + _numeric_retry_guidance(str(exc))
+                            + _experimental_context_retry_guidance(str(exc))
                             + " Correct it using only the evidence from this "
                             "one paper. Every observation must use "
                             'comparison_scope="single_paper" and cite only '
@@ -741,6 +1016,7 @@ class OllamaPaperComparisonProvider:
         observations = []
         paper_coverage = []
         numeric_rejections = []
+        extraction_rejections = []
 
         for document_id in document_ids:
             extraction = paper_responses.get(document_id)
@@ -750,6 +1026,9 @@ class OllamaPaperComparisonProvider:
 
             if extraction is not None:
                 numeric_rejections.extend(extraction.numeric_rejections)
+                extraction_rejections.extend(
+                    extraction.extraction_rejections
+                )
 
             paper_observations = (
                 response.observations if response is not None else []
@@ -793,6 +1072,7 @@ class OllamaPaperComparisonProvider:
             incompletely_covered_dimensions=incomplete_coverage,
             paper_coverage=paper_coverage,
             numeric_rejections=numeric_rejections,
+            extraction_rejections=extraction_rejections,
         )
 
     def generate(

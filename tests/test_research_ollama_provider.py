@@ -1,16 +1,21 @@
 """Tests for the Ollama paper comparison provider."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
 from researchpilot.rag.context import AssembledContext, EvidenceItem
-from researchpilot.research.models import PaperComparisonDraft
+from researchpilot.research.models import (
+    ExtractionRejection,
+    PaperComparisonDraft,
+)
 from researchpilot.research.ollama_provider import (
     COMPARISON_SYSTEM_INSTRUCTIONS,
     OllamaPaperComparisonProvider,
     PaperComparisonLLMResponse,
+    PaperExtractionResult,
     _normalize_dimension_aliases,
     _numeric_tokens,
 )
@@ -589,6 +594,15 @@ def test_comparison_instructions_define_single_paper_extraction_rules():
     assert "Missing retrieved information is not an author-reported limitation" in (
         normalized_instructions
     )
+    assert "Every observation MUST express one independently testable" in (
+        normalized_instructions
+    )
+    assert "Atomicity is mandatory, not optional" in normalized_instructions
+    assert "create separate observations for those facts" in normalized_instructions
+    assert "independent evidence verification" in normalized_instructions
+    assert "Every citation must support the complete observation" in (
+        normalized_instructions
+    )
 
 @pytest.mark.parametrize(
     ("model_value", "expected_value"),
@@ -1017,9 +1031,282 @@ def test_provider_retry_does_not_replay_invalid_assistant_response():
     assert "Valid evidence IDs for this paper: E2" not in correction_text
 
 
+
+def _extract_with_retry_payload(payload):
+    serialized = json.dumps(payload)
+    client = make_client(serialized, serialized)
+    provider = make_provider(client)
+
+    result = provider._extract_one_paper(
+        make_context(),
+        "paper-a",
+        {"E1": "paper-a"},
+    )
+    assert len(client.completions.calls) == 2
+    return result
+
+
+def _observation(dimension, text):
+    return {
+        "dimension": dimension,
+        "observation": text,
+        "observation_type": "reported_fact",
+        "comparison_scope": "single_paper",
+        "citations": [{"evidence_id": "E1"}],
+    }
+
+
+def test_final_retry_rejects_conflicting_dimension_observation():
+    payload = {
+        "observations": [
+            _observation("results", "An unsupported result.")
+        ],
+        "insufficient_evidence_dimensions": ["results"],
+    }
+
+    result = _extract_with_retry_payload(payload)
+
+    assert result.response.observations == []
+    assert "results" in result.response.insufficient_evidence_dimensions
+    assert len(result.extraction_rejections) == 1
+    assert result.extraction_rejections[0].dimension == "results"
+    assert "also marked as having insufficient evidence" in (
+        result.extraction_rejections[0].reason
+    )
+
+
+def test_final_retry_rejects_placeholder_observation():
+    payload = {
+        "observations": [
+            _observation(
+                "methodology",
+                "The paper uses [specific methodology].",
+            )
+        ],
+        "insufficient_evidence_dimensions": [],
+    }
+
+    result = _extract_with_retry_payload(payload)
+
+    assert result.response.observations == []
+    assert "methodology" in result.response.insufficient_evidence_dimensions
+    assert len(result.extraction_rejections) == 1
+    assert result.extraction_rejections[0].dimension == "methodology"
+    assert result.extraction_rejections[0].document_id == "paper-a"
+    assert result.extraction_rejections[0].evidence_ids == ["E1"]
+    assert "Placeholder text" in result.extraction_rejections[0].reason
+
+
+def test_final_retry_preserves_valid_observation_beside_placeholder():
+    payload = {
+        "observations": [
+            _observation(
+                "methodology",
+                "Paper A uses an attention mechanism.",
+            ),
+            _observation(
+                "methodology",
+                "The paper uses [specific methodology].",
+            ),
+        ],
+        "insufficient_evidence_dimensions": [],
+    }
+
+    result = _extract_with_retry_payload(payload)
+
+    assert len(result.response.observations) == 1
+    assert (
+        result.response.observations[0].observation
+        == "Paper A uses an attention mechanism."
+    )
+    assert "methodology" not in result.response.insufficient_evidence_dimensions
+    assert len(result.extraction_rejections) == 1
+    assert result.extraction_rejections[0].dimension == "methodology"
+
+
 def test_numeric_tokens_excludes_bleu_metric_identifier():
     assert _numeric_tokens("BLEU-4 and perplexity") == set()
 
 
 def test_numeric_tokens_preserves_actual_numeric_claims():
     assert _numeric_tokens("15% improvement across 150,000 examples on 8 GPUs") == {"15%", "150000", "8"}
+
+
+def _make_experiment_scope_response():
+    return PaperComparisonLLMResponse.model_validate(
+        {
+            "observations": [
+                {
+                    "dimension": "experimental_setup",
+                    "observation": (
+                        "The model used 32GB V100 GPUs and "
+                        "was trained for 150K steps."
+                    ),
+                    "observation_type": "reported_fact",
+                    "comparison_scope": "single_paper",
+                    "citations": [
+                        {"evidence_id": "E4"},
+                        {"evidence_id": "E12"},
+                    ],
+                }
+            ],
+            "insufficient_evidence_dimensions": [],
+        }
+    )
+
+
+def test_experimental_context_validator_rejects_mixed_model_scales():
+    from researchpilot.research.ollama_provider import (
+        _validate_experimental_context_consistency,
+    )
+
+    response = _make_experiment_scope_response()
+    evidence = {
+        "E4": (
+            "The Longformer-large model was trained using "
+            "32GB V100 GPUs."
+        ),
+        "E12": (
+            "Each configuration was trained for 150K steps "
+            "with a small model on text8."
+        ),
+    }
+
+    with pytest.raises(ValueError, match="Potential cross-experiment merge"):
+        _validate_experimental_context_consistency(response, evidence)
+
+
+def test_experimental_context_filter_marks_mixed_dimension_insufficient():
+    from researchpilot.research.ollama_provider import (
+        _filter_experimental_context_observations,
+    )
+
+    response = _make_experiment_scope_response()
+    evidence = {
+        "E4": "The Longformer-large model used 32GB V100 GPUs.",
+        "E12": "A small model was trained for 150K steps on text8.",
+    }
+
+    filtered = _filter_experimental_context_observations(
+        response,
+        evidence,
+    )
+
+    assert filtered.observations == []
+    assert "experimental_setup" in filtered.insufficient_evidence_dimensions
+
+
+def test_experimental_context_filter_preserves_matching_model_scale():
+    from researchpilot.research.ollama_provider import (
+        _filter_experimental_context_observations,
+    )
+
+    response = _make_experiment_scope_response()
+    evidence = {
+        "E4": "The Longformer-large model used global attention.",
+        "E12": "The Longformer-large model was evaluated.",
+    }
+
+    filtered = _filter_experimental_context_observations(
+        response,
+        evidence,
+    )
+
+    assert len(filtered.observations) == 1
+    assert filtered.insufficient_evidence_dimensions == []
+
+
+def test_final_retry_rejects_additional_template_placeholders():
+    placeholders = [
+        "[DatasetA]",
+        "[DatasetB]",
+        "[task1]",
+        "[task2]",
+        "[task]",
+        "[BLEU-1]",
+        "[small dataset size]",
+        "[model complexity]",
+    ]
+
+    for placeholder in placeholders:
+        payload = {
+            "observations": [
+                _observation(
+                    "dataset",
+                    f"The paper uses {placeholder}.",
+                )
+            ],
+            "insufficient_evidence_dimensions": [],
+        }
+
+        result = _extract_with_retry_payload(payload)
+
+        assert result.response.observations == [], placeholder
+        assert "dataset" in result.response.insufficient_evidence_dimensions
+        assert len(result.extraction_rejections) == 1
+        assert "Placeholder text" in result.extraction_rejections[0].reason
+
+
+def test_final_retry_preserves_legitimate_bracketed_scientific_tokens():
+    from researchpilot.research.ollama_provider import (
+        _contains_placeholder_observation,
+    )
+
+    tokens = ["[CLS]", "[MASK]", "[SEP]", "[PAD]", "[1]"]
+
+    for token in tokens:
+        payload = {
+            "observations": [
+                _observation(
+                    "methodology",
+                    f"The method uses token {token}.",
+                )
+            ],
+            "insufficient_evidence_dimensions": [],
+        }
+
+        assert not _contains_placeholder_observation(payload), token
+
+
+def test_assemble_comparison_preserves_extraction_rejections():
+    rejection_a = ExtractionRejection(
+        document_id="paper-a",
+        dimension="dataset",
+        observation="The paper uses an unsupported dataset.",
+        evidence_ids=["E1"],
+        reason="The observation was rejected as a placeholder.",
+    )
+    rejection_b = ExtractionRejection(
+        document_id="paper-b",
+        dimension="results",
+        observation="The paper reports an unsupported result.",
+        evidence_ids=["E2"],
+        reason="The observation was rejected as a placeholder.",
+    )
+
+    paper_responses = {
+        "paper-a": PaperExtractionResult(
+            response=make_draft(),
+            numeric_rejections=[],
+            extraction_rejections=[rejection_a],
+        ),
+        "paper-b": PaperExtractionResult(
+            response=make_draft(),
+            numeric_rejections=[],
+            extraction_rejections=[rejection_b],
+        ),
+    }
+
+    comparison = OllamaPaperComparisonProvider._assemble_comparison(
+        document_ids=["paper-a", "paper-b"],
+        paper_responses=paper_responses,
+    )
+
+    assert comparison.extraction_rejections == [
+        rejection_a,
+        rejection_b,
+    ]
+    assert [
+        rejection.document_id
+        for rejection in comparison.extraction_rejections
+    ] == ["paper-a", "paper-b"]

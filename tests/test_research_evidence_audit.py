@@ -137,3 +137,99 @@ def test_audit_flags_numbered_reference_section_heading():
         finding.flag_code == "reference_section_citation"
         for finding in report.findings
     )
+
+
+def test_audit_warns_when_observation_cites_conflicting_model_scales():
+    large_model_citation = ResolvedCitation(
+        evidence_id="E4",
+        document_id="paper-a",
+        document_name="paper-a.pdf",
+        page_number=15,
+        section_title="Experimental Setup",
+        chunk_id="chunk-large",
+        text=(
+            "The Longformer-large model was trained using "
+            "32GB V100 GPUs and submitted to the leaderboard."
+        ),
+    )
+    small_model_citation = ResolvedCitation(
+        evidence_id="E12",
+        document_id="paper-a",
+        document_name="paper-a.pdf",
+        page_number=6,
+        section_title="Ablation Study",
+        chunk_id="chunk-small",
+        text=(
+            "Each configuration was trained for 150K steps "
+            "with a small model on text8."
+        ),
+    )
+    observation = ComparisonObservation(
+        dimension="experimental_setup",
+        observation=(
+            "The experimental setup used 32GB V100 GPUs and "
+            "trained for 150K steps."
+        ),
+        observation_type="reported_fact",
+        comparison_scope="single_paper",
+        citations=[large_model_citation, small_model_citation],
+    )
+    comparison = PaperComparison(
+        document_ids=["paper-a", "paper-b"],
+        observations=[observation],
+    )
+
+    report = audit_comparison(comparison)
+
+    findings = [
+        finding
+        for finding in report.findings
+        if finding.flag_code == "potential_cross_experiment_merge"
+    ]
+    assert len(findings) == 1
+    assert findings[0].severity == "warning"
+    assert findings[0].evidence_id == "E12"
+    assert "E4" in findings[0].message
+    assert report.status == "review_required"
+    assert report.semantic_support == "not_verified"
+
+
+def test_audit_does_not_flag_citations_with_matching_model_scale():
+    citations = [
+        ResolvedCitation(
+            evidence_id="E1",
+            document_id="paper-a",
+            document_name="paper-a.pdf",
+            page_number=3,
+            section_title="Methodology",
+            chunk_id="chunk-a",
+            text="The Longformer-large model uses global attention.",
+        ),
+        ResolvedCitation(
+            evidence_id="E2",
+            document_id="paper-a",
+            document_name="paper-a.pdf",
+            page_number=4,
+            section_title="Experimental Setup",
+            chunk_id="chunk-b",
+            text="The Longformer-large model was evaluated on the task.",
+        ),
+    ]
+    observation = ComparisonObservation(
+        dimension="experimental_setup",
+        observation="The Longformer-large model was evaluated.",
+        observation_type="reported_fact",
+        comparison_scope="single_paper",
+        citations=citations,
+    )
+    comparison = PaperComparison(
+        document_ids=["paper-a", "paper-b"],
+        observations=[observation],
+    )
+
+    report = audit_comparison(comparison)
+
+    assert not any(
+        finding.flag_code == "potential_cross_experiment_merge"
+        for finding in report.findings
+    )

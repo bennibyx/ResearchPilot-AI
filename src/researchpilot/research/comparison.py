@@ -205,4 +205,5 @@ class PaperComparisonPipeline:
             ),
             paper_coverage=draft.paper_coverage,
             numeric_rejections=draft.numeric_rejections,
+            extraction_rejections=draft.extraction_rejections,
         )
