@@ -12,16 +12,16 @@ from researchpilot.retrieval.vector_store import RetrievedChunk
 DOCUMENT_IDS = ["paper-a", "paper-b"]
 
 
-def make_chunk(document_id, chunk_id, section_title=None):
+def make_chunk(document_id, chunk_id, section_title=None, text=None, page_number=1):
     return RetrievedChunk(
         document_id=document_id,
         chunk_id=chunk_id,
         document_name=f"{document_id}.pdf",
-        page_number=1,
+        page_number=page_number,
         chunk_index=0,
-        text=f"Evidence passage {chunk_id}",
+        text=text if text is not None else f"Evidence passage {chunk_id}",
         start_char=0,
-        end_char=len(f"Evidence passage {chunk_id}"),
+        end_char=len(text if text is not None else f"Evidence passage {chunk_id}"),
         embedding_model="test-model",
         section_title=section_title,
     )
@@ -341,3 +341,68 @@ def test_dimension_retriever_rejects_invalid_max_candidate_multiplier():
             candidate_multiplier=4,
             max_candidate_multiplier=3,
         )
+
+
+def test_excludes_obvious_title_page_copyright_and_author_metadata():
+    chunk = make_chunk(
+        "paper-a",
+        "title-page",
+        text=(
+            "Google hereby grants permission to reproduce this paper. "
+            "Attention Is All You Need. Ashish Vaswani. "
+            "Google Brain. avaswani@google.com"
+        ),
+    )
+    assert not DimensionAwareEvidenceRetriever._is_eligible_section(chunk)
+
+
+def test_retains_first_page_abstract_with_research_content():
+    chunk = make_chunk(
+        "paper-a",
+        "abstract",
+        section_title="Abstract",
+        text=(
+            "Transformer-based models are unable to process long sequences. "
+            "We introduce Longformer with an attention mechanism that "
+            "scales linearly with sequence length."
+        ),
+    )
+    assert DimensionAwareEvidenceRetriever._is_eligible_section(chunk)
+
+
+def test_retains_unsectioned_first_page_without_metadata_signals():
+    chunk = make_chunk(
+        "paper-a",
+        "unsectioned",
+        text="We introduce a new method and evaluate it on several tasks.",
+    )
+    assert DimensionAwareEvidenceRetriever._is_eligible_section(chunk)
+
+
+def test_excludes_author_contribution_metadata_mislabeled_as_abstract():
+    chunk = make_chunk(
+        "paper-a",
+        "author-contributions",
+        section_title="Abstract",
+        text=(
+            "Niki designed, implemented, tuned and evaluated countless "
+            "model variants in our original codebase. "
+            "Llion was responsible for our initial codebase. "
+            "Work performed while at Google Brain. "
+            "31st Conference on Neural Information Processing Systems."
+        ),
+    )
+    assert not DimensionAwareEvidenceRetriever._is_eligible_section(chunk)
+
+def test_retains_copyright_like_content_on_page_two():
+    chunk = make_chunk(
+        "paper-a",
+        "page-two",
+        text=(
+            "Copyright information and author contact "
+            "researcher@example.com"
+        ),
+        page_number=2,
+    )
+
+    assert DimensionAwareEvidenceRetriever._is_eligible_section(chunk)

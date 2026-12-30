@@ -1,5 +1,6 @@
 """Dimension-aware retrieval for multi-paper research comparison."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -90,9 +91,39 @@ class DimensionAwareEvidenceRetriever:
         self.max_candidate_multiplier = max_candidate_multiplier
 
     @staticmethod
-    def _is_eligible_section(chunk: RetrievedChunk) -> bool:
-        """Exclude sections unsuitable for paper-specific evidence."""
-        return not is_excluded_dimension_section(chunk.section_title)
+    def _is_title_page_metadata(chunk: RetrievedChunk) -> bool:
+        """Detect obvious copyright and author metadata on a title page."""
+        if chunk.page_number != 1:
+            return False
+
+        passage = chunk.text.casefold()
+        has_copyright = (
+            "hereby grants permission" in passage
+            or "all rights reserved" in passage
+            or "copyright" in passage
+        )
+        has_email = bool(
+            re.search(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", passage)
+        )
+        has_author_contribution_metadata = (
+            "work performed while at" in passage
+            and (
+                "designed, implemented" in passage
+                or "responsible for our initial codebase" in passage
+            )
+        )
+        return (
+            (has_copyright and has_email)
+            or has_author_contribution_metadata
+        )
+
+    @classmethod
+    def _is_eligible_section(cls, chunk: RetrievedChunk) -> bool:
+        """Exclude unsuitable sections and obvious title-page metadata."""
+        return (
+            not is_excluded_dimension_section(chunk.section_title)
+            and not cls._is_title_page_metadata(chunk)
+        )
 
     @staticmethod
     def _validate_document_ids(
