@@ -224,4 +224,16 @@ ResearchPilot AI follows these principles:
 
 ---
 
+## Licence
+
+ResearchPilot AI is proprietary software. All rights reserved.
+
+The source code is publicly available for viewing. Public
+availability does not grant permission to copy, modify,
+redistribute, or commercially exploit the project.
+
+For licensing or commercial-use enquiries, contact the
+copyright owner.
+
+
 *ResearchPilot AI is an actively developed engineering project. Features and evaluation results are updated as implementation and verification progress.*
